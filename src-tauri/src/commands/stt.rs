@@ -707,6 +707,55 @@ pub async fn start_transcription(
 static PARTIAL_CONFIRMER: Mutex<rhema_detection::PartialConfirmer> =
     Mutex::new(rhema_detection::PartialConfirmer::new());
 
+/// A Malayalam chapter and verse was heard with its book lost: hand the
+/// detector the Malayalam (ML1910) text of that verse in each candidate book,
+/// so it can show the verse if the preacher reads it out.
+fn resolve_bookless(
+    app: &AppHandle,
+    req: &rhema_detection::BooklessRequest,
+) -> Vec<rhema_detection::Detection> {
+    use rhema_detection::DirectDetector;
+
+    let texts: Vec<(i32, String)> = {
+        let app_managed: State<'_, Mutex<AppState>> = app.state();
+        let Ok(app_state) = app_managed.lock() else {
+            return Vec::new();
+        };
+        let Some(db) = app_state.bible_db.as_ref() else {
+            return Vec::new();
+        };
+        let Some(tid) = db.list_translations().ok().and_then(|ts| {
+            ts.iter()
+                .find(|t| t.abbreviation.eq_ignore_ascii_case("ML1910"))
+                .or_else(|| ts.iter().find(|t| t.language == "ml"))
+                .map(|t| t.id)
+        }) else {
+            log::info!("[BOOKLESS] no Malayalam Bible installed");
+            return Vec::new();
+        };
+        req.books
+            .iter()
+            .filter_map(|&b| {
+                db.get_verse(tid, b, req.chapter, req.verse)
+                    .ok()
+                    .flatten()
+                    .map(|v| (b, v.text))
+            })
+            .collect()
+    };
+    log::info!(
+        "[BOOKLESS] {}:{} book not heard, checking {} books",
+        req.chapter,
+        req.verse,
+        texts.len()
+    );
+    let detector_state: State<'_, Mutex<DirectDetector>> = app.state();
+    let Ok(mut detector) = detector_state.lock() else {
+        return Vec::new();
+    };
+    detector.supply_bookless_texts(req.chapter, req.verse, texts)
+}
+
 fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bool {
     use rhema_detection::{DirectDetector, DetectionMerger};
 
@@ -719,9 +768,13 @@ fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bo
             return false;
         }
     };
-    let direct_results = detector.detect_utterance(transcript, is_final);
+    let mut direct_results = detector.detect_utterance(transcript, is_final);
     let settled = detector.settled().to_vec();
+    let bookless = detector.take_bookless_request();
     drop(detector); // Release immediately
+    if let Some(req) = bookless {
+        direct_results.extend(resolve_bookless(app, &req));
+    }
     let direct_results = match PARTIAL_CONFIRMER.lock() {
         Ok(mut c) => c.filter_settled(direct_results, is_final, &settled),
         Err(_) => direct_results,

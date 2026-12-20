@@ -797,7 +797,12 @@ impl Detector {
 /// "the book of <word that is not a book> chapter ...": a book was named but
 /// the speech engine lost it, so the last book must not be borrowed.
 fn named_lost_book(t: &[String], i: usize) -> bool {
-    (1..=3).any(|b| {
+    // "gospel chapter 6 …" with the gospel's name lost (Malayalam
+    // "സുവിശേഷം ആറാം അധ്യായം"): never borrow the last book for it.
+    let bare_gospel = i >= 1
+        && matches!(tok(t, i - 1), "gospel" | "epistle" | "letter")
+        && (i < 2 || match_book(t, i - 2).is_none());
+    bare_gospel || (1..=3).any(|b| {
         i > b
             && matches!(tok(t, i - b - 1), "book" | "gospel" | "epistle" | "letter")
             && tok(t, i - b) == "of"

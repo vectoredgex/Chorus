@@ -28,7 +28,7 @@ pub mod partial_confirm;
 
 pub use types::*;
 pub use error::*;
-pub use direct::detector::DirectDetector;
+pub use direct::detector::{BooklessRequest, DirectDetector};
 pub use semantic::detector::SemanticDetector;
 pub use merger::{DetectionMerger, MergedDetection};
 pub use pipeline::DetectionPipeline;

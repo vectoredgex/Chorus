@@ -985,6 +985,14 @@ pub fn rewrite(text: &str) -> (String, bool) {
         }
     }
 
+    // "ഏഴാം അധ്യായത്തിൽ തന്നെ ഇരുപത്തിനാലാം വാക്യം" (in chapter 7 itself,
+    // verse 24): "തന്നെ" right after a chapter word adds nothing.
+    for i in 1..toks.len() {
+        if toks[i - 1] == Tok::Marker("chapter") && norm(&words[i]) == "തന്നെ" {
+            toks[i] = Tok::Word(String::new());
+        }
+    }
+
     // A restart: "രണ്ടാം രണ്ടിന്റെ പതിനഞ്ച്" (second … of two, fifteen)
     // is 2:15; the first "രണ്ടാം" was a false start. So is a cut-off
     // "ഒന്നിൻ" before "ഒന്നിന്റെ അഞ്ച്" (live test 2026-11-10).
@@ -1438,4 +1446,113 @@ mod tests {
             assert_eq!(to_english(ml), en, "{ml}");
         }
     }
+}
+
+/// A chapter and verse heard without a book ("…സുവിശേഷം ആറാം അധ്യായം
+/// നാല്പത്തിയാറാം വാക്യം", the book name lost). `gospel` is set when the
+/// speaker said "gospel", so the book is one of the four gospels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bookless {
+    pub chapter: u16,
+    pub verse: u16,
+    pub gospel: bool,
+}
+
+/// The chapter and verse of a reference whose book name was lost, if the
+/// text has one. Only "<chapter> അധ്യായം … <verse> വാക്യം" counts: both
+/// numbers with their words, so ordinary numbers in a sermon never match.
+/// The caller must only use this when no complete reference was found.
+pub fn bookless_reference(text: &str) -> Option<Bookless> {
+    if !has_malayalam(text) {
+        return None;
+    }
+    let (english, lost) = rewrite(text);
+    if let Some(b) = bookless_in(&english) {
+        return Some(b);
+    }
+    if !lost {
+        return None;
+    }
+    // A misheard book word ("ബിസിനസ് സുവിശേഷം …") makes the finder drop
+    // the whole reference. Without the words it could not read, the
+    // chapter and verse remain.
+    let kept: Vec<String> = split(text)
+        .into_iter()
+        .filter(|w| !classify(w).iter().all(|(_, t)| *t == Tok::Other))
+        .collect();
+    bookless_in(&rewrite(&kept.join(" ")).0)
+}
+
+fn bookless_in(english: &str) -> Option<Bookless> {
+    let t: Vec<&str> = english.split_whitespace().collect();
+    let num = |s: &str| s.parse::<u16>().ok().filter(|n| (1..=176).contains(n));
+    for i in 0..t.len() {
+        if t[i] != "chapter" {
+            continue;
+        }
+        let Some(chapter) = t.get(i + 1).and_then(|s| num(s)) else {
+            continue;
+        };
+        let Some(verse) = (t.get(i + 2) == Some(&"verse"))
+            .then(|| t.get(i + 3).and_then(|s| num(s)))
+            .flatten()
+        else {
+            continue;
+        };
+        // Words just before "chapter": a book name means the book WAS
+        // heard (the reference failed for another reason): not bookless.
+        let before: Vec<&str> = t[i.saturating_sub(2)..i].to_vec();
+        let gospel = before.last() == Some(&"gospel");
+        let named = before
+            .iter()
+            .any(|w| !matches!(*w, "x" | "gospel" | "book" | "the" | "of" | "and"));
+        if named {
+            return None;
+        }
+        return Some(Bookless {
+            chapter,
+            verse,
+            gospel,
+        });
+    }
+    None
+}
+
+/// How much of a Bible verse's wording appears in what was said, from 0
+/// to 1. Compares sound outlines (see [`skeleton`]) in runs of three, so
+/// modern speech still matches the 1910 wording ("എന്ന്" / "എന്നു",
+/// "വിളിക്കുകയും" / "വിളിക്കയും") and words run together still count.
+pub fn verse_text_score(spoken: &str, verse: &str) -> f64 {
+    let a = trigrams(spoken);
+    let b = trigrams(verse);
+    let total: usize = b.values().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let common: usize = b
+        .iter()
+        .map(|(g, n)| (*n).min(a.get(g).copied().unwrap_or(0)))
+        .sum();
+    #[expect(clippy::cast_precision_loss, reason = "small counts")]
+    let score = common as f64 / total as f64;
+    score
+}
+
+/// Number of sound-outline runs a verse has; a short verse matches too
+/// easily to be told apart by its words.
+pub fn verse_text_size(verse: &str) -> usize {
+    trigrams(verse).values().sum()
+}
+
+fn trigrams(text: &str) -> HashMap<[char; 3], usize> {
+    let s: Vec<char> = text
+        .split(|c: char| !(is_ml(c) || c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .flat_map(|w| skeleton(w))
+        .collect();
+    let mut out = HashMap::new();
+    for w in s.windows(3) {
+        *out.entry([w[0], w[1], w[2]]).or_insert(0) += 1;
+    }
+    out
 }

@@ -511,7 +511,51 @@ pub struct DirectDetector {
     /// ("സങ്കീർത്തനം" … "ഇരുപത്തിമൂന്ന്" … "ഒന്നാം വാക്യം"), with when its
     /// utterance ended. The next utterance is read joined onto it.
     ml_carry: Option<(String, Instant)>,
+    /// Malayalam: a chapter and verse heard without their book, waiting for
+    /// the app to look up the candidate verses ([`take_bookless_request`]).
+    ///
+    /// [`take_bookless_request`]: Self::take_bookless_request
+    bookless_request: Option<BooklessRequest>,
+    /// Malayalam: a bookless reference whose candidate verses are known,
+    /// matched against what the speaker says next.
+    bookless: Option<PendingBookless>,
 }
+
+/// A chapter and verse heard without a book: the app looks up this verse in
+/// each of `books` (Malayalam Bible) and passes the texts to
+/// [`DirectDetector::supply_bookless_texts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BooklessRequest {
+    pub chapter: i32,
+    pub verse: i32,
+    pub books: Vec<i32>,
+}
+
+#[derive(Debug)]
+struct PendingBookless {
+    chapter: i32,
+    verse: i32,
+    /// (book number, verse text) for every book that has this verse.
+    texts: Vec<(i32, String)>,
+    /// Everything said since the reference, reference included.
+    heard: String,
+    finals_left: u8,
+    started: Instant,
+}
+
+/// How long, and for how many more finished phrases, a bookless reference
+/// waits for its verse to be read out.
+const BOOKLESS_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+const BOOKLESS_FINALS: u8 = 3;
+/// The verse read out must match this much of one candidate's wording...
+const BOOKLESS_MIN_SCORE: f64 = 0.6;
+/// ...and beat every other candidate by this much. Measured on a live
+/// sermon (2026-12-20) against every gospel chapter:verse: the right verse
+/// scored 0.9, no wrong one passed both rules.
+const BOOKLESS_MARGIN: f64 = 0.3;
+/// Verses shorter than this (in sound-outline runs) are not told apart by
+/// their wording.
+const BOOKLESS_MIN_SIZE: usize = 15;
 
 /// A pause longer than this ends a Malayalam reference for good.
 const ML_JOIN_GAP: std::time::Duration = std::time::Duration::from_secs(6);
@@ -533,7 +577,102 @@ impl DirectDetector {
             incomplete_snapshot: None,
             last_rejected_at: None,
             ml_carry: None,
+            bookless_request: None,
+            bookless: None,
         }
+    }
+
+    /// A chapter and verse heard without their book (Malayalam), for the
+    /// app to look up. Taken once.
+    pub fn take_bookless_request(&mut self) -> Option<BooklessRequest> {
+        self.bookless_request.take()
+    }
+
+    /// The verse texts for the last [`BooklessRequest`], as (book number,
+    /// text) for each book that has that verse. Returns the verse at once if
+    /// what was already said reads it out clearly; otherwise the next few
+    /// finished phrases are compared too.
+    pub fn supply_bookless_texts(&mut self, chapter: i32, verse: i32, texts: Vec<(i32, String)>) -> Vec<Detection> {
+        let Some(p) = self.bookless.as_mut().filter(|p| p.chapter == chapter && p.verse == verse) else {
+            return Vec::new();
+        };
+        p.texts = texts;
+        self.resolve_bookless()
+    }
+
+    /// The one candidate verse whose wording was clearly read out.
+    fn resolve_bookless(&mut self) -> Vec<Detection> {
+        let Some(p) = &self.bookless else { return Vec::new() };
+        let mut scores: Vec<(f64, i32)> = p
+            .texts
+            .iter()
+            .map(|(book, text)| {
+                let size_ok = chorus_refparse::malayalam::verse_text_size(text) >= BOOKLESS_MIN_SIZE;
+                let s = chorus_refparse::malayalam::verse_text_score(&p.heard, text);
+                (if size_ok { s } else { 0.0 }, *book)
+            })
+            .collect();
+        scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let Some(&(best, book)) = scores.first() else { return Vec::new() };
+        let second = scores.get(1).map_or(0.0, |s| s.0);
+        log::info!(
+            "[BOOKLESS] {}:{} best book {book} score {best:.2}, next {second:.2}",
+            p.chapter,
+            p.verse
+        );
+        if best < BOOKLESS_MIN_SCORE || best - second < BOOKLESS_MARGIN {
+            return Vec::new();
+        }
+        let (chapter, verse, heard) = (p.chapter, p.verse, p.heard.clone());
+        self.bookless = None;
+        let book_name = super::books::BOOKS
+            .iter()
+            .find(|b| b.number == book)
+            .map_or_else(String::new, |b| b.name.to_string());
+        let vr = VerseRef { book_number: book, book_name, chapter, verse_start: verse, verse_end: None };
+        self.push_recent(&vr);
+        self.context.update(&vr);
+        self.chorus.set_last(Some(to_chorus_ref(&vr)));
+        vec![self.make_direct_detection(&vr, 0.85, &heard, 0, heard.len())]
+    }
+
+    /// Malayalam finals: start, feed or drop a bookless reference.
+    /// `joined` is the final read with any carried start; `text` the final
+    /// alone. Returns detections and whether a bookless reference started.
+    fn track_bookless(&mut self, joined: &str, text: &str, found: bool) -> (Vec<Detection>, bool) {
+        if found {
+            // A new complete reference: the speaker has moved on.
+            self.bookless = None;
+            return (Vec::new(), false);
+        }
+        let heard_again = chorus_refparse::malayalam::bookless_reference(joined).filter(|b| {
+            self.bookless
+                .as_ref()
+                .is_none_or(|p| (p.chapter, p.verse) != (i32::from(b.chapter), i32::from(b.verse)))
+        });
+        if let Some(b) = heard_again {
+            let books: Vec<i32> = if b.gospel { (40..=43).collect() } else { (1..=66).collect() };
+            let (chapter, verse) = (i32::from(b.chapter), i32::from(b.verse));
+            self.bookless_request = Some(BooklessRequest { chapter, verse, books });
+            self.bookless = Some(PendingBookless {
+                chapter,
+                verse,
+                texts: Vec::new(),
+                heard: joined.to_string(),
+                finals_left: BOOKLESS_FINALS,
+                started: Instant::now(),
+            });
+            return (Vec::new(), true);
+        }
+        let Some(p) = self.bookless.as_mut() else { return (Vec::new(), false) };
+        if p.finals_left == 0 || p.started.elapsed() > BOOKLESS_WAIT {
+            self.bookless = None;
+            return (Vec::new(), false);
+        }
+        p.finals_left -= 1;
+        p.heard.push(' ');
+        p.heard.push_str(text);
+        (self.resolve_bookless(), false)
     }
 
     /// Recent detections for context tracking.
@@ -663,12 +802,20 @@ impl DirectDetector {
         // rather than fill in the last book. The quick engine often drops
         // or garbles a book name, and the last book is then wrong.
         self.no_context_book = !is_final;
-        let out = self.detect_inner(&joined, same_utterance);
+        let mut out = self.detect_inner(&joined, same_utterance);
         self.no_context_book = false;
+        let mut bookless_started = false;
+        if is_final {
+            let found = !out.is_empty();
+            let (resolved, started) = self.track_bookless(&joined, text, found);
+            out.extend(resolved);
+            bookless_started = started;
+        }
         if is_final {
             // Carry on only while each piece adds something to a reference;
-            // chatter in between ends it.
-            self.ml_carry = if out.is_empty() && chorus_refparse::malayalam::has_reference_words(text) {
+            // chatter in between ends it. A reference already complete but
+            // for its book is not carried: its verse wording decides it.
+            self.ml_carry = if out.is_empty() && !bookless_started && chorus_refparse::malayalam::has_reference_words(text) {
                 chorus_refparse::malayalam::carry_tail(&joined).map(|tail| (tail, Instant::now()))
             } else {
                 None
@@ -1384,6 +1531,53 @@ fn extract_snippet(text: &str, start: usize, end: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LUK_6_46: &str = "നിങ്ങൾ എന്നെ കർത്താവേ, കർത്താവേ എന്നു വിളിക്കയും ഞാൻ പറയുന്നതു ചെയ്യാതിരിക്കയും ചെയ്യുന്നതു എന്തു?";
+    const MAR_6_46: &str = "അവരെ പറഞ്ഞയച്ചു വിട്ടശേഷം താൻ പ്രാർത്ഥിപ്പാൻ മലയിലേക്കു പോയി.";
+    const JOH_6_46: &str = "പിതാവിനെ ആരെങ്കിലും കണ്ടിട്ടുണ്ടു എന്നല്ല, ദൈവത്തിന്റെ അടുക്കൽനിന്നു വന്നവൻ മാത്രം പിതാവിനെ കണ്ടിട്ടുണ്ടു.";
+
+    fn gospel_texts() -> Vec<(i32, String)> {
+        vec![(41, MAR_6_46.into()), (42, LUK_6_46.into()), (43, JOH_6_46.into())]
+    }
+
+    #[test]
+    fn test_bookless_gospel_found_from_verse_read_out() {
+        // Live test 2026-12-20: "Luke's gospel 6:46" with the book name lost,
+        // then the verse read out over the next phrase.
+        let mut d = DirectDetector::new();
+        let first = d.detect_utterance("മത്തായിയുടെ സുവിശേഷം ഏഴാം അധ്യായത്തിൽ തന്നെ ഒരു ഒരു ഒരു വാക്യം ആകുവാൻ ഇരുപത്തിനാലാം വാക്യം ആകയാൽ", true);
+        assert_eq!(first.len(), 1);
+        let out = d.detect_utterance(
+            "സുവിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം വായിക്കുമ്പോൾ നിങ്ങളെന്നെ കർത്താവേ കർത്താവേ എന്ന്",
+            true,
+        );
+        assert!(out.is_empty(), "no guess from the last book: {out:?}");
+        let req = d.take_bookless_request().expect("asks for the verse texts");
+        assert_eq!((req.chapter, req.verse), (6, 46));
+        assert_eq!(req.books, vec![40, 41, 42, 43]);
+        // Not yet enough of the verse read out to be sure.
+        assert!(d.supply_bookless_texts(6, 46, gospel_texts()).is_empty());
+        let out = d.detect_utterance("വിളിക്കുകയും ഞാൻ പറയുന്നത് ചെയ്യാതിരിക്കുകയും ചെയ്യുന്നതെന്ത്", true);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!((out[0].verse_ref.book_number, out[0].verse_ref.chapter, out[0].verse_ref.verse_start), (42, 6, 46));
+    }
+
+    #[test]
+    fn test_bookless_without_the_verse_read_shows_nothing() {
+        let mut d = DirectDetector::new();
+        d.detect_utterance("സുവിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം", true);
+        let req = d.take_bookless_request().unwrap();
+        assert!(d.supply_bookless_texts(req.chapter, req.verse, gospel_texts()).is_empty());
+        for talk in [
+            "അപ്പോൾ ഈ ഫൗണ്ടേഷൻ എന്ന് പറയാവുന്ന ഒരു വീടിന്റെ ഫൗണ്ടേഷൻ",
+            "ഒരു പ്രത്യേകമായ സാഹചര്യത്തിലാണ് ഇത് പറയുന്നത്",
+            "യേശു കർത്താവിൻ്റെ ഒരു പ്രഭാഷണമാണ്",
+            // Past the wait: even the verse itself no longer counts.
+            "നിങ്ങൾ എന്നെ കർത്താവേ കർത്താവേ എന്നു വിളിക്കയും ഞാൻ പറയുന്നതു ചെയ്യാതിരിക്കയും ചെയ്യുന്നതു എന്തു",
+        ] {
+            assert!(d.detect_utterance(talk, true).is_empty(), "{talk}");
+        }
+    }
 
     #[test]
     fn test_basic_reference() {
