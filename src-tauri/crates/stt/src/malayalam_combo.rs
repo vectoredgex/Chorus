@@ -73,6 +73,45 @@ impl std::fmt::Debug for MalayalamComboProvider {
     }
 }
 
+/// Book-name bonuses for a second listen (the setting that found the most
+/// references on the test sermon, run 42492817388).
+const RESCUE_BIAS: (f32, f32) = (2.0, 4.0);
+
+/// A chapter and verse were heard but the book name was lost: find the book
+/// in the quick engine's previews (two must agree), else listen to the
+/// phrase again expecting a book name. Returns a transcript that names the
+/// book, with the same chapter and verse, or `None`.
+fn rescue_book(
+    text: &str,
+    previews: &[String],
+    audio: &[f32],
+    accurate: &mut crate::indic_transcribe::IndicTranscribe,
+) -> Option<String> {
+    use chorus_refparse::malayalam::{bookless_reference, rescued_book};
+    let lost = bookless_reference(text)?;
+    let mut votes: Vec<(u8, &String)> = previews
+        .iter()
+        .filter_map(|p| rescued_book(&lost, p).map(|b| (b, p)))
+        .collect();
+    votes.sort_by_key(|v| v.0);
+    if let Some(w) = votes.windows(2).find(|w| w[0].0 == w[1].0) {
+        log::info!("[ML-Combo] book rescued from previews: \"{}\"", w[1].1);
+        return Some(w[1].1.clone());
+    }
+    let start = std::time::Instant::now();
+    let again = accurate
+        .transcribe_expecting_book(audio, RESCUE_BIAS.0, RESCUE_BIAS.1)
+        .map(|t| crate::cleanup::remove_repeats(&t))
+        .ok()?;
+    let found = rescued_book(&lost, &again).is_some();
+    log::info!(
+        "[ML-Combo] listened again for the book in {:.1?} ({}): \"{again}\"",
+        start.elapsed(),
+        if found { "found" } else { "not found" }
+    );
+    found.then_some(again)
+}
+
 #[async_trait::async_trait]
 impl SttProvider for MalayalamComboProvider {
     async fn start(
@@ -134,6 +173,9 @@ impl SttProvider for MalayalamComboProvider {
                 if official { "official IndicConformer" } else { "IndicConformer" }
             );
 
+            // This phrase's quick previews, to recover a book name the
+            // accurate engine drops.
+            let mut previews: Vec<String> = Vec::new();
             let mut pending_job: Option<Job> = None;
             while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut pending_job) {
                 if cancelled.load(Ordering::SeqCst) {
@@ -152,6 +194,9 @@ impl SttProvider for MalayalamComboProvider {
                         start.elapsed()
                     );
                     if !text.is_empty() {
+                        if previews.len() < 64 {
+                            previews.push(text.clone());
+                        }
                         let words = words_of(&text, duration_s);
                         let _ = inf_event_tx.blocking_send(TranscriptEvent::Partial { transcript: text, words });
                     }
@@ -183,12 +228,22 @@ impl SttProvider for MalayalamComboProvider {
                 if !text.is_empty() {
                     let words = words_of(&text, duration_s);
                     let _ = inf_event_tx.blocking_send(TranscriptEvent::Final {
-                        transcript: text,
+                        transcript: text.clone(),
                         words,
                         confidence: 0.9,
                         speech_final: true,
                     });
+                    if let Some(found) = rescue_book(&text, &previews, &audio, &mut accurate) {
+                        let words = words_of(&found, duration_s);
+                        let _ = inf_event_tx.blocking_send(TranscriptEvent::Final {
+                            transcript: found,
+                            words,
+                            confidence: 0.9,
+                            speech_final: true,
+                        });
+                    }
                 }
+                previews.clear();
                 let _ = inf_event_tx.blocking_send(TranscriptEvent::UtteranceEnd);
             }
             log::info!("[ML-Combo] Inference task exiting");

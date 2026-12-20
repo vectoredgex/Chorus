@@ -178,6 +178,16 @@ impl IndicTranscribe {
         self.transcribe_with(audio, &mut |_| {})
     }
 
+    /// Transcribe again expecting a Bible book name: tokens that spell one
+    /// get a bonus of `start` (word start) / `cont` (continuing). Used only
+    /// on a phrase whose book name was lost, never on ordinary speech.
+    pub fn transcribe_expecting_book(&mut self, audio: &[f32], start: f32, cont: f32) -> Result<String, String> {
+        let saved = std::mem::replace(&mut self.bias, BookBias::new(start, cont));
+        let out = self.transcribe(audio);
+        self.bias = saved;
+        out
+    }
+
     /// Like [`Self::transcribe`], calling `on_words` with the text so far
     /// each time a word is complete, so a reference can be shown before
     /// the rest of a long sentence is written.

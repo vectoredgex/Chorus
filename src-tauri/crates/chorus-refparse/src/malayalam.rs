@@ -1661,3 +1661,19 @@ impl VerseIndex {
         })
     }
 }
+
+/// The book of a lost-book reference, read from another transcript of the
+/// same speech (`other`): only when that transcript names a book itself and
+/// gives the very same chapter and verse (and a gospel after "സുവിശേഷം").
+pub fn rescued_book(lost: &Bookless, other: &str) -> Option<u8> {
+    crate::detect(other)
+        .into_iter()
+        .filter(|d| d.source != crate::Source::Context)
+        .map(|d| d.reference)
+        .find(|r| {
+            r.chapter == lost.chapter
+                && r.verse_start == Some(lost.verse)
+                && (!lost.gospel || (40..=43).contains(&r.book))
+        })
+        .map(|r| r.book)
+}

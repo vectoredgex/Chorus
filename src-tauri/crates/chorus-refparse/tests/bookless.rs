@@ -70,3 +70,27 @@ fn unrelated_talk_matches_no_verse() {
         assert!(verse_text_score(talk, v) < 0.4, "{v}");
     }
 }
+
+#[test]
+fn book_rescued_from_another_transcript() {
+    use chorus_refparse::malayalam::rescued_book;
+    let lost = bookless_reference("സുവിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം").unwrap();
+    assert_eq!(
+        rescued_book(&lost, "ലൂക്കോസിന്റെ സുവിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം"),
+        Some(42)
+    );
+    // A different verse, or no book, rescues nothing.
+    assert_eq!(
+        rescued_book(&lost, "ലൂക്കോസിന്റെ സുവിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയേഴാമത്തെ വാക്യം"),
+        None
+    );
+    assert_eq!(
+        rescued_book(&lost, "ബിസിനസ് വിശേഷം ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം"),
+        None
+    );
+    // Not a gospel after "സുവിശേഷം".
+    assert_eq!(
+        rescued_book(&lost, "ഉല്പത്തി ആറാം അധ്യായത്തിന്റെ നാല്പത്തിയാറാമത്തെ വാക്യം"),
+        None
+    );
+}
