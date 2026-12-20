@@ -1556,3 +1556,108 @@ fn trigrams(text: &str) -> HashMap<[char; 3], usize> {
     }
     out
 }
+
+/// A verse found by [`VerseIndex::find`] from its wording alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuoteMatch {
+    pub book: i32,
+    pub chapter: i32,
+    pub verse: i32,
+    /// Share of what was said that is in this verse (0-1).
+    pub spoken_share: f64,
+    /// Share of the verse that was said (0-1).
+    pub verse_share: f64,
+}
+
+/// The whole Malayalam Bible by sound outline, to recognise a verse that is
+/// read out with no reference ("എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യുന്നവൻ…").
+///
+/// Tuned on the 2026-12-20 live test (136 transcripts): every line read
+/// from Matthew 7:24 and Luke 6:46-47 was found, and no other talk came
+/// close (best 0.65 of what was said, 0.19 of the verse).
+pub struct VerseIndex {
+    refs: Vec<(i32, i32, i32)>,
+    sizes: Vec<u32>,
+    postings: HashMap<[char; 3], Vec<(u32, u16)>>,
+}
+
+/// Fewest sound-outline runs a sentence needs before it is looked up.
+const QUOTE_MIN_SPOKEN: usize = 20;
+
+impl VerseIndex {
+    /// Builds the index from (book, chapter, verse, text) of every verse.
+    pub fn new<I, S>(verses: I) -> Self
+    where
+        I: IntoIterator<Item = (i32, i32, i32, S)>,
+        S: AsRef<str>,
+    {
+        let mut refs = Vec::new();
+        let mut sizes = Vec::new();
+        let mut postings: HashMap<[char; 3], Vec<(u32, u16)>> = HashMap::new();
+        for (book, chapter, verse, text) in verses {
+            let grams = trigrams(text.as_ref());
+            let Ok(id) = u32::try_from(refs.len()) else { break };
+            refs.push((book, chapter, verse));
+            let size: usize = grams.values().sum();
+            sizes.push(u32::try_from(size).unwrap_or(u32::MAX));
+            for (g, n) in grams {
+                postings
+                    .entry(g)
+                    .or_default()
+                    .push((id, u16::try_from(n).unwrap_or(u16::MAX)));
+            }
+        }
+        Self { refs, sizes, postings }
+    }
+
+    pub fn len(&self) -> usize {
+        self.refs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.refs.is_empty()
+    }
+
+    /// The verse being read out in `spoken`, only when the match is clear:
+    /// most of what was said is in it and it is well ahead of any other
+    /// verse. Returns `None` for ordinary talk.
+    pub fn find(&self, spoken: &str) -> Option<QuoteMatch> {
+        let a = trigrams(spoken);
+        let n: usize = a.values().sum();
+        if n < QUOTE_MIN_SPOKEN {
+            return None;
+        }
+        let mut shared: HashMap<u32, usize> = HashMap::new();
+        for (g, &k) in &a {
+            if let Some(list) = self.postings.get(g) {
+                for &(id, c) in list {
+                    *shared.entry(id).or_insert(0) += k.min(usize::from(c));
+                }
+            }
+        }
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        let mut scored: Vec<(f64, f64, u32)> = shared
+            .into_iter()
+            .map(|(id, s)| {
+                let size = self.sizes[id as usize].max(1) as f64;
+                (s as f64 / n as f64, s as f64 / size, id)
+            })
+            .collect();
+        scored.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.1.total_cmp(&x.1)));
+        let &(spoken_share, verse_share, id) = scored.first()?;
+        let second = scored.get(1).map_or(0.0, |s| s.0);
+        let clear = (spoken_share >= 0.75 && verse_share >= 0.45)
+            || (verse_share >= 0.8 && spoken_share >= 0.55);
+        if !clear || spoken_share - second < 0.2 {
+            return None;
+        }
+        let (book, chapter, verse) = self.refs[id as usize];
+        Some(QuoteMatch {
+            book,
+            chapter,
+            verse,
+            spoken_share,
+            verse_share,
+        })
+    }
+}

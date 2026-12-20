@@ -29,6 +29,7 @@ pub mod partial_confirm;
 pub use types::*;
 pub use error::*;
 pub use direct::detector::{BooklessRequest, DirectDetector};
+pub use chorus_refparse::malayalam::VerseIndex as MalayalamVerseIndex;
 pub use semantic::detector::SemanticDetector;
 pub use merger::{DetectionMerger, MergedDetection};
 pub use pipeline::DetectionPipeline;

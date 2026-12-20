@@ -869,6 +869,92 @@ fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bo
 /// verses by chance; in the owner's live test every such guess was noise.
 const QUOTE_MIN_WORDS: usize = 5;
 
+/// The Malayalam Bible (ML1910) by sound outline, built on first use
+/// (about half a second). Tried again later if no Malayalam Bible is
+/// installed yet.
+static ML_VERSE_INDEX: std::sync::OnceLock<rhema_detection::MalayalamVerseIndex> =
+    std::sync::OnceLock::new();
+
+fn ml_verse_index(app: &AppHandle) -> Option<&'static rhema_detection::MalayalamVerseIndex> {
+    if let Some(index) = ML_VERSE_INDEX.get() {
+        return Some(index);
+    }
+    let t0 = std::time::Instant::now();
+    let verses = {
+        let managed: State<'_, Mutex<AppState>> = app.state();
+        let app_state = managed.lock().ok()?;
+        let db = app_state.bible_db.as_ref()?;
+        let ts = db.list_translations().ok()?;
+        let tid = ts
+            .iter()
+            .find(|t| t.abbreviation.eq_ignore_ascii_case("ML1910"))
+            .or_else(|| ts.iter().find(|t| t.language == "ml"))?
+            .id;
+        db.load_translation_verses_for_search(tid).ok()?
+    };
+    let index = rhema_detection::MalayalamVerseIndex::new(
+        verses.into_iter().map(|v| (v.book_number, v.chapter, v.verse, v.text)),
+    );
+    if index.is_empty() {
+        return None;
+    }
+    log::info!("[ML-QUOTE] indexed {} verses in {:?}", index.len(), t0.elapsed());
+    Some(ML_VERSE_INDEX.get_or_init(|| index))
+}
+
+/// A Malayalam verse read out with no reference: find it by its wording
+/// (English quote search cannot, it only searches English Bibles).
+fn run_malayalam_quote_detection(app: &AppHandle, transcript: &str, t0: std::time::Instant) {
+    use rhema_detection::fusion::FTS5_RANK0_CONFIDENCE;
+
+    let Some(index) = ml_verse_index(app) else {
+        log::info!("[ML-QUOTE] no Malayalam Bible installed");
+        return;
+    };
+    let Some(m) = index.find(transcript) else {
+        log::info!("[ML-QUOTE] no verse read out ({:?})", t0.elapsed());
+        return;
+    };
+    let managed: State<'_, Mutex<AppState>> = app.state();
+    let Ok(app_state) = managed.lock() else {
+        return;
+    };
+    let Some(v) = app_state.bible_db.as_ref().and_then(|db| {
+        db.get_verse(app_state.active_translation_id, m.book, m.chapter, m.verse)
+            .ok()
+            .flatten()
+    }) else {
+        return;
+    };
+    drop(app_state);
+    let result = super::detection::DetectionResult {
+        verse_ref: format!("{} {}:{}", v.book_name, m.chapter, m.verse),
+        verse_text: v.text,
+        book_name: v.book_name,
+        book_number: m.book,
+        chapter: m.chapter,
+        verse: m.verse,
+        confidence: FTS5_RANK0_CONFIDENCE,
+        source: "semantic".to_string(),
+        auto_queued: false,
+        transcript_snippet: truncate_safe(transcript, 100).to_string(),
+        is_chapter_only: false,
+    };
+    log::info!(
+        "[ML-QUOTE] Found: {} (said {:.2}, verse {:.2}) in {:?}",
+        result.verse_ref,
+        m.spoken_share,
+        m.verse_share,
+        t0.elapsed()
+    );
+    log::info!(
+        "[LAT] emit verse_detections t={} src=semantic n=1 first={:?}",
+        epoch_ms(),
+        result.verse_ref
+    );
+    let _ = app.emit("verse_detections", &[result]);
+}
+
 fn run_semantic_detection(app: &AppHandle, transcript: &str) {
     let t0 = std::time::Instant::now();
     let words = transcript.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
@@ -877,6 +963,10 @@ fn run_semantic_detection(app: &AppHandle, transcript: &str) {
         return;
     }
     log::info!("[DET-SEMANTIC] Running on: {:?}", truncate_safe(transcript, 80));
+    if transcript.chars().any(|c| ('\u{0D00}'..='\u{0D7F}').contains(&c)) {
+        run_malayalam_quote_detection(app, transcript, t0);
+        return;
+    }
 
     // FTS5 BM25 phrase search (~5ms)
     let fts_results = {
