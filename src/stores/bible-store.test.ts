@@ -80,6 +80,46 @@ describe("bible store persistence", () => {
       })
     })
 
+    describe("moving a saved KJV to NIV", () => {
+      const list = [
+        { id: 1, abbreviation: "KJV" },
+        { id: 4, abbreviation: "NIV" },
+        { id: 9, abbreviation: "ML1910" },
+      ]
+      const run = async (saved: number | undefined, applied: boolean | undefined, translations = list) => {
+        mockGet.mockImplementation((key: string) =>
+          Promise.resolve(key === "activeTranslationId" ? saved : applied),
+        )
+        mockInvoke.mockImplementation((cmd: string) =>
+          Promise.resolve(cmd === "list_translations" ? translations : undefined),
+        )
+        const { hydrateBibleStore, useBibleStore } = await import("./bible-store")
+        await hydrateBibleStore()
+        const id = useBibleStore.getState().activeTranslationId
+        expect(mockInvoke).toHaveBeenLastCalledWith("set_active_translation", { translationId: id })
+        return id
+      }
+
+      it("moves KJV, saved or never picked, to NIV and remembers it", async () => {
+        expect(await run(1, undefined)).toBe(4)
+        expect(mockSet).toHaveBeenCalledWith("activeTranslationId", 4)
+        expect(mockSet).toHaveBeenCalledWith("nivDefaultApplied", true)
+        vi.resetModules()
+        expect(await run(undefined, undefined)).toBe(4)
+      })
+
+      it("keeps the Malayalam Bible, and KJV when picked again later", async () => {
+        expect(await run(9, undefined)).toBe(9)
+        vi.resetModules()
+        expect(await run(1, true)).toBe(1)
+      })
+
+      it("stays on KJV when the NIV is not installed", async () => {
+        expect(await run(1, undefined, [list[0]])).toBe(1)
+        expect(mockSet).not.toHaveBeenCalled()
+      })
+    })
+
     it("handles load rejection gracefully without throwing", async () => {
       mockLoad.mockRejectedValue(new Error("store not available"))
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})

@@ -48,6 +48,7 @@ import {
 import { LevelMeter } from "@/components/ui/level-meter"
 import { useAudioTest } from "@/hooks/use-audio-test"
 import { useSettingsStore } from "@/stores"
+import { defaultEnglish } from "@/lib/bilingual"
 import type { SttProvider } from "@/stores/settings-store"
 import { useTranscriptStore } from "@/stores/transcript-store"
 import { useTutorialStore } from "@/stores/tutorial-store"
@@ -248,7 +249,7 @@ function AudioSection() {
 /* -------------------------------------------------------------------------- */
 
 /** Show verses in Malayalam when the Malayalam engine is chosen, and switch
- *  back to English (KJV, or the first English translation) when an English
+ *  back to English (NIV, or KJV without it) when an English
  *  engine is chosen while a Malayalam Bible is showing. */
 async function matchBibleToEngine(provider: SttProvider) {
   try {
@@ -261,8 +262,7 @@ async function matchBibleToEngine(provider: SttProvider) {
     if ((current?.language === "ml") === wantMalayalam) return
     const target = wantMalayalam
       ? translations.find((t) => t.language === "ml")
-      : (translations.find((t) => t.abbreviation === "KJV") ??
-        translations.find((t) => t.language === "en"))
+      : defaultEnglish(translations)
     if (!target) return
     await invoke("set_active_translation", { translationId: target.id })
     const { useBibleStore } = await import("@/stores")
@@ -714,7 +714,7 @@ function BibleSection() {
           </span>
           <p className="text-[0.625rem] leading-relaxed text-muted-foreground">
             {hasMalayalam
-              ? "Every verse shows in English on top with the same verse in Malayalam under it. When the Malayalam Bible is picked above, the English on top is KJV."
+              ? "Every verse shows in English on top with the same verse in Malayalam under it. When the Malayalam Bible is picked above, the English on top is NIV."
               : "Needs the Malayalam Bible (run bun run download:malayalam-bible)."}
           </p>
         </div>

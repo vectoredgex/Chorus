@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import { load } from "@tauri-apps/plugin-store"
+import { load, type Store } from "@tauri-apps/plugin-store"
 import { invoke } from "@tauri-apps/api/core"
 import type { Translation, Book, Verse, CrossReference } from "@/types"
 import type { SemanticSearchResult } from "@/types/detection"
@@ -76,6 +76,28 @@ export const useBibleStore = create<BibleState>((set) => ({
     set((s) => ({ revealRequest: s.revealRequest + 1, revealBlock })),
 }))
 
+/**
+ * Chorus used to start on KJV; NIV is the English default now. Move a saved
+ * KJV over once. Picking KJV again afterwards sticks.
+ */
+async function switchKjvToNivOnce(store: Store): Promise<void> {
+  try {
+    if (await store.get<boolean>("nivDefaultApplied")) return
+    const translations = await invoke<Translation[]>("list_translations")
+    const niv = translations?.find((t) => t.abbreviation === "NIV")
+    if (!niv) return
+    const active = useBibleStore.getState().activeTranslationId
+    if (translations.find((t) => t.id === active)?.abbreviation === "KJV") {
+      useBibleStore.getState().setActiveTranslation(niv.id)
+      await store.set("activeTranslationId", niv.id)
+    }
+    await store.set("nivDefaultApplied", true)
+    await store.save()
+  } catch {
+    console.warn("[bible] Failed to switch the default Bible to NIV")
+  }
+}
+
 /** Load persisted activeTranslationId from disk into Zustand, then sync to Rust backend. */
 export async function hydrateBibleStore(): Promise<void> {
   try {
@@ -84,6 +106,7 @@ export async function hydrateBibleStore(): Promise<void> {
     if (typeof value === "number") {
       useBibleStore.getState().setActiveTranslation(value)
     }
+    await switchKjvToNivOnce(store)
     await invoke("set_active_translation", {
       translationId: useBibleStore.getState().activeTranslationId,
     })

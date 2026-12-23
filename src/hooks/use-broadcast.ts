@@ -57,6 +57,18 @@ export async function presentVerse(verse: Verse): Promise<void> {
   // A newer present started while we were refetching — let it win.
   if (ticket !== presentSeq) return
 
+  const bibleState = useBibleStore.getState()
+  const { top, render } = await resolveBilingual(
+    verseToPresent,
+    bibleState.translations,
+    bibleState.activeTranslationId,
+    bilingual,
+  )
+  if (ticket !== presentSeq) return
+
+  // A verse the NIV leaves out has no text of its own; `top` is then the KJV one.
+  if (!verseToPresent.text?.trim()) verseToPresent = top
+
   // Never present a verse with no text (e.g. a citation that doesn't exist
   // in the active translation) — keep whatever is currently live instead.
   if (!verseToPresent.text?.trim()) {
@@ -66,15 +78,6 @@ export async function presentVerse(verse: Verse): Promise<void> {
     )
     return
   }
-
-  const bibleState = useBibleStore.getState()
-  const { render } = await resolveBilingual(
-    verseToPresent,
-    bibleState.translations,
-    bibleState.activeTranslationId,
-    bilingual,
-  )
-  if (ticket !== presentSeq) return
 
   // Keep the preview in sync with what was just presented.
   bibleState.selectVerse(verseToPresent)
