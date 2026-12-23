@@ -96,3 +96,10 @@ opt-level = 3
 
 [profile.dev.package.whisper-rs]
 opt-level = 3
+
+# Malayalam verse matching runs on every live preview.
+[profile.dev.package.chorus-refparse]
+opt-level = 3
+
+[profile.dev.package.rhema-detection]
+opt-level = 3

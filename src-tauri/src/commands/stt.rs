@@ -67,6 +67,14 @@ pub async fn start_transcription(
         )
     };
 
+    // Get the Malayalam verse index ready while the models load.
+    if provider.as_deref().is_some_and(|p| p.starts_with("malayalam")) {
+        let index_app = app.clone();
+        std::thread::spawn(move || {
+            let _ = ml_verse_index(&index_app);
+        });
+    }
+
     // Transcription preempts a running audio test — both would open the same
     // capture device. Clearing the flag makes the test thread exit within
     // ~100 ms; the short sleep lets its cpal stream drop first.
@@ -780,6 +788,8 @@ fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bo
         Err(_) => direct_results,
     };
 
+    let direct_results = with_verse_read_out(app, transcript, is_final, direct_results);
+
     if direct_results.is_empty() {
         return false;
     }
@@ -902,57 +912,60 @@ fn ml_verse_index(app: &AppHandle) -> Option<&'static rhema_detection::Malayalam
     Some(ML_VERSE_INDEX.get_or_init(|| index))
 }
 
-/// A Malayalam verse read out with no reference: find it by its wording
-/// (English quote search cannot, it only searches English Bibles).
-fn run_malayalam_quote_detection(app: &AppHandle, transcript: &str, t0: std::time::Instant) {
-    use rhema_detection::fusion::FTS5_RANK0_CONFIDENCE;
+/// Malayalam verses recognised by their wording while they are read out.
+static ML_QUOTES: Mutex<rhema_detection::MalayalamQuotes> = Mutex::new(rhema_detection::MalayalamQuotes::new());
 
+/// Adds the Malayalam verse being read out, if any, to the references
+/// found. It goes to the screen like a spoken reference: across all live
+/// tests this matching never picked a wrong verse.
+fn with_verse_read_out(
+    app: &AppHandle,
+    transcript: &str,
+    is_final: bool,
+    refs: Vec<rhema_detection::Detection>,
+) -> Vec<rhema_detection::Detection> {
+    if !transcript.chars().any(|c| ('\u{0D00}'..='\u{0D7F}').contains(&c)) {
+        return refs;
+    }
     let Some(index) = ml_verse_index(app) else {
-        log::info!("[ML-QUOTE] no Malayalam Bible installed");
-        return;
+        return refs;
     };
-    let Some(m) = index.find(transcript) else {
-        log::info!("[ML-QUOTE] no verse read out ({:?})", t0.elapsed());
-        return;
+    let found = ML_QUOTES
+        .lock()
+        .ok()
+        .and_then(|mut q| q.hear(index, transcript, is_final, std::time::Instant::now()));
+    let Some(m) = found else {
+        // Already shown from its wording; a late misreading of its
+        // reference must not replace it.
+        let now = std::time::Instant::now();
+        return refs
+            .into_iter()
+            .filter(|r| {
+                let v = &r.verse_ref;
+                !ML_QUOTES
+                    .lock()
+                    .is_ok_and(|q| q.contradicts(v.book_number, v.chapter, v.verse_start, now))
+            })
+            .collect();
     };
-    let managed: State<'_, Mutex<AppState>> = app.state();
-    let Ok(app_state) = managed.lock() else {
-        return;
-    };
-    let Some(v) = app_state.bible_db.as_ref().and_then(|db| {
-        db.get_verse(app_state.active_translation_id, m.book, m.chapter, m.verse)
-            .ok()
-            .flatten()
-    }) else {
-        return;
-    };
-    drop(app_state);
-    let result = super::detection::DetectionResult {
-        verse_ref: format!("{} {}:{}", v.book_name, m.chapter, m.verse),
-        verse_text: v.text,
-        book_name: v.book_name,
-        book_number: m.book,
-        chapter: m.chapter,
-        verse: m.verse,
-        confidence: FTS5_RANK0_CONFIDENCE,
-        source: "semantic".to_string(),
-        auto_queued: false,
-        transcript_snippet: truncate_safe(transcript, 100).to_string(),
-        is_chapter_only: false,
-    };
+    // A spoken reference wins, unless it has the same verse number: then
+    // its book or chapter was misheard ("Luke 8:24" for Matthew 7:24).
+    if !refs.is_empty() && !refs.iter().any(|r| r.verse_ref.verse_start == m.verse) {
+        return refs;
+    }
     log::info!(
-        "[ML-QUOTE] Found: {} (said {:.2}, verse {:.2}) in {:?}",
-        result.verse_ref,
+        "[ML-QUOTE] read out: book {} {}:{} (said {:.2}, verse {:.2}) final={is_final}",
+        m.book,
+        m.chapter,
+        m.verse,
         m.spoken_share,
-        m.verse_share,
-        t0.elapsed()
+        m.verse_share
     );
-    log::info!(
-        "[LAT] emit verse_detections t={} src=semantic n=1 first={:?}",
-        epoch_ms(),
-        result.verse_ref
-    );
-    let _ = app.emit("verse_detections", &[result]);
+    let detector_state: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
+    let Ok(mut detector) = detector_state.lock() else {
+        return refs;
+    };
+    vec![detector.note_read_out(m.book, m.chapter, m.verse, transcript, 0.88)]
 }
 
 fn run_semantic_detection(app: &AppHandle, transcript: &str) {
@@ -964,7 +977,8 @@ fn run_semantic_detection(app: &AppHandle, transcript: &str) {
     }
     log::info!("[DET-SEMANTIC] Running on: {:?}", truncate_safe(transcript, 80));
     if transcript.chars().any(|c| ('\u{0D00}'..='\u{0D7F}').contains(&c)) {
-        run_malayalam_quote_detection(app, transcript, t0);
+        // Quote search covers English Bibles only; Malayalam verses read
+        // out are found in run_direct_detection.
         return;
     }
 

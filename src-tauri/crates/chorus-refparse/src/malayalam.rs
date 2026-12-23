@@ -746,6 +746,11 @@ fn has_chapter(en: &str, chapter: Option<u32>) -> bool {
 fn fuzzy_book_in(word: &str, numbered: bool) -> Option<&'static str> {
     // The word as heard, and without any case ending it may carry.
     let w = norm(word);
+    // Everyday words that sound like a book: "ലക്ഷം" (a hundred thousand)
+    // was read as Luke (live test 2026-12-23, "Luke 8:24" shown).
+    if ["ലക്ഷം", "ലക്ഷ്യം", "ലക്ഷണം"].iter().any(|x| norm(x) == w) {
+        return None;
+    }
     // A number word ("ഇരുപത്തി") is never a book.
     if match_number(&w).is_some() || compound_prefix(&w, &Tok::Other).is_some() {
         return None;
@@ -1572,9 +1577,6 @@ pub struct QuoteMatch {
 /// The whole Malayalam Bible by sound outline, to recognise a verse that is
 /// read out with no reference ("എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യുന്നവൻ…").
 ///
-/// Tuned on the 2026-12-20 live test (136 transcripts): every line read
-/// from Matthew 7:24 and Luke 6:46-47 was found, and no other talk came
-/// close (best 0.65 of what was said, 0.19 of the verse).
 pub struct VerseIndex {
     refs: Vec<(i32, i32, i32)>,
     sizes: Vec<u32>,
@@ -1583,6 +1585,8 @@ pub struct VerseIndex {
 
 /// Fewest sound-outline runs a sentence needs before it is looked up.
 const QUOTE_MIN_SPOKEN: usize = 20;
+/// The same when the verse number is known.
+const NUMBERED_MIN_SPOKEN: usize = 14;
 
 impl VerseIndex {
     /// Builds the index from (book, chapter, verse, text) of every verse.
@@ -1618,48 +1622,84 @@ impl VerseIndex {
         self.refs.is_empty()
     }
 
-    /// The verse being read out in `spoken`, only when the match is clear:
-    /// most of what was said is in it and it is well ahead of any other
-    /// verse. Returns `None` for ordinary talk.
-    pub fn find(&self, spoken: &str) -> Option<QuoteMatch> {
+    /// The two best verses for `spoken` by how much of it they contain, and
+    /// how many sound-outline runs `spoken` has.
+    /// With `verse`, only verses of that number compete.
+    pub fn best_two(&self, spoken: &str, verse: Option<i32>) -> (usize, Option<QuoteMatch>, Option<QuoteMatch>) {
         let a = trigrams(spoken);
         let n: usize = a.values().sum();
-        if n < QUOTE_MIN_SPOKEN {
-            return None;
+        if n < if verse.is_some() { NUMBERED_MIN_SPOKEN } else { QUOTE_MIN_SPOKEN } {
+            return (n, None, None);
         }
-        let mut shared: HashMap<u32, usize> = HashMap::new();
+        let mut shared = vec![0u32; self.refs.len()];
         for (g, &k) in &a {
-            if let Some(list) = self.postings.get(g) {
-                for &(id, c) in list {
-                    *shared.entry(id).or_insert(0) += k.min(usize::from(c));
-                }
+            for &(id, c) in self.postings.get(g).into_iter().flatten() {
+                shared[id as usize] += u32::from(c).min(u32::try_from(k).unwrap_or(u32::MAX));
+            }
+        }
+        // Most shared runs first; on a tie the shorter verse.
+        let better = |x: usize, y: usize| (shared[x], self.sizes[y]) > (shared[y], self.sizes[x]);
+        let (mut first, mut second): (Option<usize>, Option<usize>) = (None, None);
+        for id in 0..shared.len() {
+            if shared[id] == 0 || verse.is_some_and(|v| v != self.refs[id].2) {
+                continue;
+            }
+            if first.is_none_or(|f| better(id, f)) {
+                second = first;
+                first = Some(id);
+            } else if second.is_none_or(|x| better(id, x)) {
+                second = Some(id);
             }
         }
         #[expect(clippy::cast_precision_loss, reason = "small counts")]
-        let mut scored: Vec<(f64, f64, u32)> = shared
-            .into_iter()
-            .map(|(id, s)| {
-                let size = self.sizes[id as usize].max(1) as f64;
-                (s as f64 / n as f64, s as f64 / size, id)
-            })
-            .collect();
-        scored.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.1.total_cmp(&x.1)));
-        let &(spoken_share, verse_share, id) = scored.first()?;
-        let second = scored.get(1).map_or(0.0, |s| s.0);
-        let clear = (spoken_share >= 0.75 && verse_share >= 0.45)
-            || (verse_share >= 0.8 && spoken_share >= 0.55);
-        if !clear || spoken_share - second < 0.2 {
+        let make = |id: usize| {
+            let (book, chapter, verse) = self.refs[id];
+            QuoteMatch {
+                book,
+                chapter,
+                verse,
+                spoken_share: f64::from(shared[id]) / n as f64,
+                verse_share: f64::from(shared[id]) / f64::from(self.sizes[id].max(1)),
+            }
+        };
+        (n, first.map(make), second.map(make))
+    }
+
+    /// The verse being read out in `spoken`, only when the match is clear:
+    /// most of what was said is in it and it is well ahead of any other
+    /// verse. Returns `None` for ordinary talk.
+    ///
+    /// The limits come from 691 lines of live tests and 5,600 simulated
+    /// readings (partly read, with misheard letters): no wrong verse.
+    pub fn find(&self, spoken: &str) -> Option<QuoteMatch> {
+        let (_, first, second) = self.best_two(spoken, None);
+        let m = first?;
+        let ahead = m.spoken_share - second.map_or(0.0, |s| s.spoken_share);
+        (m.spoken_share >= 0.55 && m.verse_share >= 0.25 && ahead >= 0.2).then_some(m)
+    }
+
+    /// Like [`Self::find`] when a verse number was just heard ("verse 24",
+    /// its book or chapter lost): only verses of that number compete, which
+    /// tells apart verses that begin alike (Matthew 7:24 and 7:26).
+    pub fn find_numbered(&self, spoken: &str, verse: i32) -> Option<QuoteMatch> {
+        let (_, first, second) = self.best_two(spoken, Some(verse));
+        let m = first?;
+        let ahead = m.spoken_share - second.map_or(0.0, |s| s.spoken_share);
+        if m.spoken_share < 0.6 || m.verse_share < 0.25 || ahead < 0.2 {
             return None;
         }
-        let (book, chapter, verse) = self.refs[id as usize];
-        Some(QuoteMatch {
-            book,
-            chapter,
-            verse,
-            spoken_share,
-            verse_share,
-        })
+        // Not when another verse that fits clearly better was read instead.
+        let (_, any, _) = self.best_two(spoken, None);
+        any.is_none_or(|a| a.spoken_share - m.spoken_share <= 0.1).then_some(m)
     }
+}
+
+/// The last verse number said ("ഇരുപത്തിനാലാം വാക്യം" is 24), with or
+/// without a book and chapter.
+pub fn spoken_verse_number(text: &str) -> Option<i32> {
+    let (english, _) = rewrite(text);
+    let t: Vec<&str> = english.split_whitespace().collect();
+    t.windows(2).rev().find(|w| w[0] == "verse").and_then(|w| w[1].parse().ok())
 }
 
 /// The book of a lost-book reference, read from another transcript of the

@@ -1,0 +1,159 @@
+//! Malayalam verses recognised while they are read out.
+//!
+//! Looks at every live preview as well as finished phrases, so a verse can
+//! show while the preacher is still reading it. A verse seen in a preview
+//! must be seen again in the next look; a finished phrase is trusted alone.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use chorus_refparse::malayalam::{has_malayalam, spoken_verse_number, QuoteMatch, VerseIndex};
+
+/// A pause longer than this separates two readings.
+const JOIN_GAP: Duration = Duration::from_secs(8);
+/// How long a verse number ("verse 24") helps to find the verse.
+const NUMBER_WAIT: Duration = Duration::from_secs(20);
+/// A verse just found is not announced again for this long.
+const REPEAT_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a verse read out overrides a misheard reference to it.
+const CORRECTS_FOR: Duration = Duration::from_secs(10);
+
+type Ref = (i32, i32, i32);
+
+const fn key(m: &QuoteMatch) -> Ref {
+    (m.book, m.chapter, m.verse)
+}
+
+/// Follows one speaker's transcripts and reports verses as they are read.
+#[derive(Debug, Default)]
+pub struct MalayalamQuotes {
+    /// The previous finished phrase.
+    last_final: Option<(String, Instant)>,
+    /// The verse number heard last.
+    number: Option<(i32, Instant)>,
+    /// What the previous preview of this phrase matched.
+    preview: Option<Ref>,
+    announced: VecDeque<(Ref, Instant)>,
+}
+
+impl MalayalamQuotes {
+    pub const fn new() -> Self {
+        Self { last_final: None, number: None, preview: None, announced: VecDeque::new() }
+    }
+
+    /// Whether a verse just read out shows that a reference to `verse` was
+    /// misheard: same verse number, other book or chapter ("Luke 8:24"
+    /// heard while Matthew 7:24 is being read).
+    pub fn contradicts(&self, book: i32, chapter: i32, verse: i32, now: Instant) -> bool {
+        self.announced.iter().any(|((b, c, v), at)| {
+            now.duration_since(*at) < CORRECTS_FOR && *v == verse && (*b, *c) != (book, chapter)
+        })
+    }
+
+    /// The verse being read out, once it is certain.
+    pub fn hear(&mut self, index: &VerseIndex, text: &str, is_final: bool, now: Instant) -> Option<QuoteMatch> {
+        if !has_malayalam(text) {
+            return None;
+        }
+        self.announced.retain(|(_, at)| now.duration_since(*at) < REPEAT_WAIT);
+        // Previews misread numbers, so only a finished phrase counts later;
+        // within a preview its own number is used.
+        let own_number = spoken_verse_number(text);
+        let number = own_number.or_else(|| {
+            self.number.filter(|(_, at)| now.duration_since(*at) < NUMBER_WAIT).map(|(n, _)| n)
+        });
+        let joined = self
+            .last_final
+            .as_ref()
+            .filter(|(_, at)| now.duration_since(*at) < JOIN_GAP)
+            .map(|(before, _)| format!("{before} {text}"));
+        let find = |t: &str| index.find(t).or_else(|| index.find_numbered(t, number?));
+        // The phrase alone first; short ones are read with the one before.
+        let found = find(text).or_else(|| {
+            let m = find(joined.as_deref()?)?;
+            (!self.announced.iter().any(|(r, _)| *r == key(&m))).then_some(m)
+        });
+
+        if is_final {
+            self.last_final = Some((text.to_string(), now));
+            if let Some(n) = own_number {
+                self.number = Some((n, now));
+            }
+        }
+        let seen_before = std::mem::replace(
+            &mut self.preview,
+            if is_final { None } else { found.as_ref().map(key) },
+        );
+        let m = found?;
+        if !is_final && seen_before != Some(key(&m)) {
+            return None;
+        }
+        if self.announced.iter().any(|(r, _)| *r == key(&m)) {
+            return None;
+        }
+        self.announced.push_back((key(&m), now));
+        Some(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Live test 2026-12-23; verse texts are the 1910 Bible (ML1910).
+    fn index() -> VerseIndex {
+        VerseIndex::new(vec![
+            (40, 7, 24, "ആകയാൽ എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യുന്നവൻ ഒക്കെയും പാറമേൽ വീടു പണിത ബുദ്ധിയുള്ള മനുഷ്യനോടു തുല്യനാകുന്നു."),
+            (40, 7, 26, "എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യാത്തവൻ ഒക്കെയും മണലിന്മേൽ വീടുപണിത മനുഷ്യനോടു തുല്യനാകുന്നു."),
+            (42, 6, 46, "നിങ്ങൾ എന്നെ കർത്താവേ, കർത്താവേ എന്നു വിളിക്കയും ഞാൻ പറയുന്നതു ചെയ്യാതിരിക്കയും ചെയ്യുന്നതു എന്തു?"),
+        ])
+    }
+
+    fn hear(q: &mut MalayalamQuotes, t: &str, is_final: bool, at: Instant) -> Option<Ref> {
+        q.hear(&index(), t, is_final, at).as_ref().map(key)
+    }
+
+    const BOTH: &str = "എന്റെ ഈ വചനങ്ങളെ കേട്ട് ചെയ്യുന്നവനൊക്കെയും";
+    const MORE: &str = "എന്റെ ഈ വചനങ്ങളെ കേട്ട് ചെയ്യുന്നവനൊക്കെയും പാറമേൽ വീട് പണിത ബുദ്ധിയുള്ള";
+
+    #[test]
+    fn preview_shows_on_the_second_look_and_once() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        assert_eq!(hear(&mut q, MORE, false, t), None);
+        assert_eq!(hear(&mut q, MORE, false, t), Some((40, 7, 24)));
+        assert_eq!(hear(&mut q, MORE, true, t), None);
+    }
+
+    #[test]
+    fn verse_split_by_a_pause_is_joined() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        hear(&mut q, "എന്റെ ഈ വചനങ്ങളെ", true, t);
+        assert_eq!(hear(&mut q, "കേട്ട് ചെയ്യുന്നവനൊക്കെയും പാറമേൽ വീട് പണിത", true, t), Some((40, 7, 24)));
+    }
+
+    #[test]
+    fn verse_number_alone_shows_nothing() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        assert_eq!(hear(&mut q, "ഇരുപത്തിനാലാം വാക്യം ആകയാൽ", true, t), None);
+        assert_eq!(hear(&mut q, "ഒരു പ്രത്യേകമായ സാഹചര്യത്തിലാണ് ഇത് പറയുന്നത്", true, t), None);
+    }
+
+    #[test]
+    fn verse_number_tells_alike_verses_apart() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        assert_eq!(hear(&mut q, BOTH, true, t), None);
+        let mut q = MalayalamQuotes::new();
+        hear(&mut q, "ഇരുപത്തിനാലാം വാക്യം ആകയാൽ", true, t);
+        assert_eq!(hear(&mut q, BOTH, true, t), Some((40, 7, 24)));
+    }
+
+    #[test]
+    fn reading_corrects_a_misheard_reference() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        hear(&mut q, MORE, true, t);
+        assert!(q.contradicts(42, 8, 24, t));
+        assert!(!q.contradicts(40, 7, 24, t));
+        assert!(!q.contradicts(43, 3, 16, t));
+    }
+}

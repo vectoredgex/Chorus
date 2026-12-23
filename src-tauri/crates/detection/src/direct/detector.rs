@@ -624,7 +624,14 @@ impl DirectDetector {
             return Vec::new();
         }
         let (chapter, verse, heard) = (p.chapter, p.verse, p.heard.clone());
+        vec![self.note_read_out(book, chapter, verse, &heard, 0.85)]
+    }
+
+    /// A verse recognised by its wording: makes it the current verse (so
+    /// "next verse" follows on from it) and ends any wait for a lost book.
+    pub fn note_read_out(&mut self, book: i32, chapter: i32, verse: i32, heard: &str, confidence: f64) -> Detection {
         self.bookless = None;
+        self.bookless_request = None;
         let book_name = super::books::BOOKS
             .iter()
             .find(|b| b.number == book)
@@ -633,7 +640,7 @@ impl DirectDetector {
         self.push_recent(&vr);
         self.context.update(&vr);
         self.chorus.set_last(Some(to_chorus_ref(&vr)));
-        vec![self.make_direct_detection(&vr, 0.85, &heard, 0, heard.len())]
+        self.make_direct_detection(&vr, confidence, heard, 0, heard.len())
     }
 
     /// Malayalam finals: start, feed or drop a bookless reference.
