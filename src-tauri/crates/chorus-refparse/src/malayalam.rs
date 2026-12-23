@@ -18,7 +18,7 @@
 //! - English words pass through untouched, so mixed speech still works.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// True when the text contains Malayalam script.
 pub fn has_malayalam(text: &str) -> bool {
@@ -80,6 +80,37 @@ pub fn norm(word: &str) -> String {
         out = out.replace("\u{0D4D}\u{0D4D}", "\u{0D4D}");
     }
     out
+}
+
+/// Remembers what was worked out for each word. Every live preview repeats
+/// the words of the one before, and comparing a word with every book name
+/// is the slow part of reading a transcript.
+struct Memo<T>(OnceLock<Mutex<HashMap<String, T>>>);
+
+impl<T: Clone> Memo<T> {
+    /// Emptied when full, so a long service does not fill the memory.
+    const MAX: usize = 20_000;
+
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    fn get(&self, word: &str, kind: &str, work_out: impl FnOnce() -> T) -> T {
+        let seen = self.0.get_or_init(Default::default);
+        let key = format!("{kind}\0{word}");
+        // Not held while working it out: that may ask for other words.
+        if let Some(t) = seen.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return t;
+        }
+        let t = work_out();
+        if let Ok(mut m) = seen.lock() {
+            if m.len() >= Self::MAX {
+                m.clear();
+            }
+            m.insert(key, t.clone());
+        }
+        t
+    }
 }
 
 /// The part of a word that stays the same when endings are added: drop a
@@ -494,6 +525,11 @@ fn match_word(word: &str) -> Option<Tok> {
 }
 
 fn classify(word: &str) -> Vec<(String, Tok)> {
+    static SEEN: Memo<Vec<(String, Tok)>> = Memo::new();
+    SEEN.get(word, "", || classify_word(word))
+}
+
+fn classify_word(word: &str) -> Vec<(String, Tok)> {
     if !word.chars().any(is_ml) {
         return vec![(word.to_string(), Tok::Word(word.to_string()))];
     }
@@ -603,6 +639,11 @@ fn number_part(rest: &str, lost_vowel: bool) -> Option<(String, Tok)> {
 /// Split a word that is a book name (or chapter/verse word) run into the
 /// number after it. With `fuzzy`, the name may be misheard.
 fn split_merged(w: &str, fuzzy: bool) -> Option<Vec<(String, Tok)>> {
+    static SEEN: Memo<Option<Vec<(String, Tok)>>> = Memo::new();
+    SEEN.get(w, if fuzzy { "f" } else { "" }, || split_merged_word(w, fuzzy))
+}
+
+fn split_merged_word(w: &str, fuzzy: bool) -> Option<Vec<(String, Tok)>> {
     let chars: Vec<char> = w.chars().collect();
     // Longest name first.
     for k in (2..chars.len()).rev() {
@@ -744,6 +785,11 @@ fn has_chapter(en: &str, chapter: Option<u32>) -> bool {
 /// numbered books (1 John, 2 Timothy...) are candidates, and a short name
 /// may be one sound off: "ഒന്നാം രോഹനാൻ" = 1 John.
 fn fuzzy_book_in(word: &str, numbered: bool) -> Option<&'static str> {
+    static SEEN: Memo<Option<&'static str>> = Memo::new();
+    SEEN.get(word, if numbered { "n" } else { "" }, || fuzzy_book_word(word, numbered))
+}
+
+fn fuzzy_book_word(word: &str, numbered: bool) -> Option<&'static str> {
     // The word as heard, and without any case ending it may carry.
     let w = norm(word);
     // Everyday words that sound like a book: "ലക്ഷം" (a hundred thousand)
@@ -835,6 +881,11 @@ fn fuzzy_book_in(word: &str, numbered: bool) -> Option<&'static str> {
 /// A misheard chapter or verse word ("അത്യായം", "ബാക്കിയം"), judged by
 /// sound. Only called right after a number.
 fn fuzzy_marker(word: &str, verse_only: bool) -> Option<Tok> {
+    static SEEN: Memo<Option<Tok>> = Memo::new();
+    SEEN.get(word, if verse_only { "v" } else { "" }, || fuzzy_marker_word(word, verse_only))
+}
+
+fn fuzzy_marker_word(word: &str, verse_only: bool) -> Option<Tok> {
     let w = norm(word);
     let mut heard: Vec<Vec<char>> = ENDINGS
         .iter()
@@ -1587,6 +1638,8 @@ pub struct VerseIndex {
 const QUOTE_MIN_SPOKEN: usize = 20;
 /// The same when the verse number is known.
 const NUMBERED_MIN_SPOKEN: usize = 14;
+/// The same for the verse after the one being read.
+const NEXT_MIN_SPOKEN: usize = 12;
 
 impl VerseIndex {
     /// Builds the index from (book, chapter, verse, text) of every verse.
@@ -1626,9 +1679,13 @@ impl VerseIndex {
     /// how many sound-outline runs `spoken` has.
     /// With `verse`, only verses of that number compete.
     pub fn best_two(&self, spoken: &str, verse: Option<i32>) -> (usize, Option<QuoteMatch>, Option<QuoteMatch>) {
+        self.rank(spoken, verse, if verse.is_some() { NUMBERED_MIN_SPOKEN } else { QUOTE_MIN_SPOKEN })
+    }
+
+    fn rank(&self, spoken: &str, verse: Option<i32>, min: usize) -> (usize, Option<QuoteMatch>, Option<QuoteMatch>) {
         let a = trigrams(spoken);
         let n: usize = a.values().sum();
-        if n < if verse.is_some() { NUMBERED_MIN_SPOKEN } else { QUOTE_MIN_SPOKEN } {
+        if n < min {
             return (n, None, None);
         }
         let mut shared = vec![0u32; self.refs.len()];
@@ -1663,6 +1720,68 @@ impl VerseIndex {
             }
         };
         (n, first.map(make), second.map(make))
+    }
+
+    /// The verse after `current`, when `spoken` fits it about as well as
+    /// `found`, a verse from elsewhere.
+    pub fn next_if_alike(&self, spoken: &str, current: (i32, i32, i32), found: &QuoteMatch) -> Option<QuoteMatch> {
+        let at = self.refs.iter().position(|r| *r == current)?;
+        let next = *self.refs.get(at + 1).filter(|r| r.0 == current.0)?;
+        let other = self.refs.iter().position(|r| *r == (found.book, found.chapter, found.verse))?;
+        if other == at + 1 {
+            return None;
+        }
+        let a = trigrams(spoken);
+        let n: usize = a.values().sum();
+        let in_next = self.shared_with(&a, at + 1);
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        (in_next as f64 >= 0.7 * self.shared_with(&a, other) as f64 && in_next > 0).then(|| QuoteMatch {
+            book: next.0,
+            chapter: next.1,
+            verse: next.2,
+            spoken_share: in_next as f64 / n as f64,
+            verse_share: in_next as f64 / f64::from(self.sizes[at + 1].max(1)),
+        })
+    }
+
+    /// How many sound-outline runs of `a` are in verse number `id`.
+    fn shared_with(&self, a: &HashMap<[char; 3], usize>, id: usize) -> usize {
+        a.iter()
+            .filter_map(|(g, &k)| {
+                let list = self.postings.get(g)?;
+                let i = list.binary_search_by_key(&id, |p| p.0 as usize).ok()?;
+                Some(k.min(usize::from(list[i].1)))
+            })
+            .sum()
+    }
+
+    /// Whether `spoken` is the start of the verse after `current`, which was
+    /// just shown. Someone reading on is expected there, so fewer words do
+    /// than for a verse out of nowhere; they must still fit that verse best
+    /// in the whole Bible and clearly not be more of the current one.
+    pub fn find_next(&self, spoken: &str, current: (i32, i32, i32)) -> Option<QuoteMatch> {
+        let at = self.refs.iter().position(|r| *r == current)?;
+        let next = *self.refs.get(at + 1).filter(|r| r.0 == current.0)?;
+        let a = trigrams(spoken);
+        let n: usize = a.values().sum();
+        if n < NEXT_MIN_SPOKEN {
+            return None;
+        }
+        let (in_next, in_current) = (self.shared_with(&a, at + 1), self.shared_with(&a, at));
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        let (said, said_current, verse_share) = (
+            in_next as f64 / n as f64,
+            in_current as f64 / n as f64,
+            in_next as f64 / f64::from(self.sizes[at + 1].max(1)),
+        );
+        if said < 0.7 || said - said_current < 0.3 {
+            return None;
+        }
+        let (_, best, _) = self.rank(spoken, None, NEXT_MIN_SPOKEN);
+        if best?.spoken_share > said {
+            return None;
+        }
+        Some(QuoteMatch { book: next.0, chapter: next.1, verse: next.2, spoken_share: said, verse_share })
     }
 
     /// The verse being read out in `spoken`, only when the match is clear:

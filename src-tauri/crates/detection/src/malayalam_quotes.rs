@@ -13,6 +13,12 @@ use chorus_refparse::malayalam::{has_malayalam, spoken_verse_number, QuoteMatch,
 const JOIN_GAP: Duration = Duration::from_secs(8);
 /// How long a verse number ("verse 24") helps to find the verse.
 const NUMBER_WAIT: Duration = Duration::from_secs(20);
+/// How long after a verse the next one is expected.
+const READING_ON: Duration = Duration::from_secs(30);
+/// How many of the latest words are tried on their own, for any verse and
+/// for the next verse.
+const TAILS: [usize; 2] = [12, 8];
+const NEXT_TAILS: [usize; 4] = [10, 7, 5, 4];
 /// A verse just found is not announced again for this long.
 const REPEAT_WAIT: Duration = Duration::from_secs(20);
 
@@ -35,11 +41,13 @@ pub struct MalayalamQuotes {
     /// What the previous preview of this phrase matched.
     preview: Option<Ref>,
     announced: VecDeque<(Ref, Instant)>,
+    /// The verse on screen, which the speaker may read on from.
+    current: Option<(Ref, Instant)>,
 }
 
 impl MalayalamQuotes {
     pub const fn new() -> Self {
-        Self { last_final: None, number: None, preview: None, announced: VecDeque::new() }
+        Self { last_final: None, number: None, preview: None, announced: VecDeque::new(), current: None }
     }
 
     /// Whether a verse just read out shows that a reference to `verse` was
@@ -69,10 +77,28 @@ impl MalayalamQuotes {
             .filter(|(_, at)| now.duration_since(*at) < JOIN_GAP)
             .map(|(before, _)| format!("{before} {text}"));
         let find = |t: &str| index.find(t).or_else(|| index.find_numbered(t, number?));
+        let is_new = |m: &QuoteMatch| !self.announced.iter().any(|(r, _)| *r == key(m));
+        let current = self.current.filter(|(_, at)| now.duration_since(*at) < READING_ON).map(|(r, _)| r);
+        let latest = joined.as_deref().unwrap_or(text);
         // The phrase alone first; short ones are read with the one before.
-        let found = find(text).or_else(|| {
-            let m = find(joined.as_deref()?)?;
-            (!self.announced.iter().any(|(r, _)| *r == key(&m))).then_some(m)
+        // Then only the latest words: someone reading on without a pause is
+        // already in the next verse.
+        let found = find(text)
+            .filter(is_new)
+            .or_else(|| find(joined.as_deref()?).filter(is_new))
+            .or_else(|| TAILS.iter().find_map(|&n| find(last_words(latest, n)?).filter(is_new)))
+            .or_else(|| {
+                let current = current?;
+                NEXT_TAILS.iter().find_map(|&n| {
+                    index.find_next(last_words(latest, n).unwrap_or(latest), current).filter(is_new)
+                })
+            });
+
+        // Verses with nearly the same wording: the one next in the reading
+        // is the one meant (Deuteronomy 12:16, not 15:23).
+        let found = found.map(|m| match current.and_then(|c| index.next_if_alike(latest, c, &m)) {
+            Some(next) if is_new(&next) => next,
+            _ => m,
         });
 
         if is_final {
@@ -89,12 +115,21 @@ impl MalayalamQuotes {
         if !is_final && seen_before != Some(key(&m)) {
             return None;
         }
-        if self.announced.iter().any(|(r, _)| *r == key(&m)) {
-            return None;
-        }
         self.announced.push_back((key(&m), now));
+        self.current = Some((key(&m), now));
         Some(m)
     }
+
+    /// A spoken reference was shown: the reading may go on from there.
+    pub fn note_reference(&mut self, book: i32, chapter: i32, verse: i32, now: Instant) {
+        self.current = Some(((book, chapter, verse), now));
+    }
+}
+
+/// The last `n` words, or `None` when there are no more than that.
+fn last_words(text: &str, n: usize) -> Option<&str> {
+    let (at, _) = text.rmatch_indices(' ').nth(n.checked_sub(1)?)?;
+    Some(&text[at + 1..])
 }
 
 #[cfg(test)]
@@ -107,6 +142,7 @@ mod tests {
             (40, 7, 24, "ആകയാൽ എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യുന്നവൻ ഒക്കെയും പാറമേൽ വീടു പണിത ബുദ്ധിയുള്ള മനുഷ്യനോടു തുല്യനാകുന്നു."),
             (40, 7, 26, "എന്റെ ഈ വചനങ്ങളെ കേട്ടു ചെയ്യാത്തവൻ ഒക്കെയും മണലിന്മേൽ വീടുപണിത മനുഷ്യനോടു തുല്യനാകുന്നു."),
             (42, 6, 46, "നിങ്ങൾ എന്നെ കർത്താവേ, കർത്താവേ എന്നു വിളിക്കയും ഞാൻ പറയുന്നതു ചെയ്യാതിരിക്കയും ചെയ്യുന്നതു എന്തു?"),
+            (42, 6, 47, "എന്റെ അടുക്കൽ വന്നു എന്റെ വചനം കേട്ടു ചെയ്യുന്നവൻ എല്ലാം ഇന്നവനോടു തുല്യൻ എന്നു ഞാൻ കാണിച്ചു തരാം."),
         ])
     }
 
@@ -155,5 +191,25 @@ mod tests {
         assert!(q.contradicts(42, 8, 24, t));
         assert!(!q.contradicts(40, 7, 24, t));
         assert!(!q.contradicts(43, 3, 16, t));
+    }
+
+    /// Live test 2026-12-23: 6:47 took ten seconds because it followed 6:46
+    /// without a pause.
+    #[test]
+    fn next_verse_shows_while_reading_on() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        let first = "വിളിക്കുകയും ഞാൻ പറയുന്നത് ചെയ്യാതിരിക്കുകയും ചെയ്യുന്നത് എന്ത്";
+        assert_eq!(hear(&mut q, first, true, t), Some((42, 6, 46)));
+        let on = "വിളിക്കുകയും ഞാൻ പറയുന്നത് ചെയ്യാതിരിക്കുകയും ചെയ്യുന്നത് എന്ത് എന്റെ അടുക്കിൽ വന്ന് എന്റെ വചനം കേട്ട് ചെയ്യുന്നവൻ";
+        assert_eq!(hear(&mut q, on, false, t), None);
+        assert_eq!(hear(&mut q, on, false, t), Some((42, 6, 47)));
+    }
+
+    #[test]
+    fn reading_on_starts_from_a_spoken_reference() {
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        q.note_reference(42, 6, 46, t);
+        assert_eq!(hear(&mut q, "ഒരു പ്രത്യേകമായ സാഹചര്യത്തിലാണ് ഇത് പറയുന്നത്", true, t), None);
+        assert_eq!(hear(&mut q, "എന്റെ അടുക്കൽ വന്ന് എന്റെ വചനം", true, t), Some((42, 6, 47)));
     }
 }

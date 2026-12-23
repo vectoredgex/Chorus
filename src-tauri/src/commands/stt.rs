@@ -930,23 +930,26 @@ fn with_verse_read_out(
     let Some(index) = ml_verse_index(app) else {
         return refs;
     };
-    let found = ML_QUOTES
-        .lock()
-        .ok()
-        .and_then(|mut q| q.hear(index, transcript, is_final, std::time::Instant::now()));
+    let now = std::time::Instant::now();
+    let found = ML_QUOTES.lock().ok().and_then(|mut q| q.hear(index, transcript, is_final, now));
     let Some(m) = found else {
         // Already shown from its wording; a late misreading of its
         // reference must not replace it.
-        let now = std::time::Instant::now();
-        return refs
+        let Ok(mut quotes) = ML_QUOTES.lock() else {
+            return refs;
+        };
+        let refs: Vec<_> = refs
             .into_iter()
             .filter(|r| {
                 let v = &r.verse_ref;
-                !ML_QUOTES
-                    .lock()
-                    .is_ok_and(|q| q.contradicts(v.book_number, v.chapter, v.verse_start, now))
+                !quotes.contradicts(v.book_number, v.chapter, v.verse_start, now)
             })
             .collect();
+        if let Some(r) = refs.iter().rfind(|r| !r.is_chapter_only) {
+            // The reading may go on to the verse after it.
+            quotes.note_reference(r.verse_ref.book_number, r.verse_ref.chapter, r.verse_ref.verse_start, now);
+        }
+        return refs;
     };
     // A spoken reference wins, unless it has the same verse number: then
     // its book or chapter was misheard ("Luke 8:24" for Matthew 7:24).
