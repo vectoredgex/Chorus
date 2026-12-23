@@ -484,6 +484,9 @@ pub struct DirectDetector {
     context: ReferenceContext,
     /// Set while reading a Malayalam preview: no book from context.
     no_context_book: bool,
+    /// With `no_context_book`: "next verse" still counts, since it goes on
+    /// from the verse on screen.
+    context_next_only: bool,
     /// Pending incomplete reference waiting for verse completion.
     incomplete: Option<IncompleteRef>,
     /// Recently detected verses for "previous verse" navigation (most recent first).
@@ -511,6 +514,9 @@ pub struct DirectDetector {
     /// ("സങ്കീർത്തനം" … "ഇരുപത്തിമൂന്ന്" … "ഒന്നാം വാക്യം"), with when its
     /// utterance ended. The next utterance is read joined onto it.
     ml_carry: Option<(String, Instant)>,
+    /// Malayalam: when a phrase ended by naming a book that could not be
+    /// made out. The last book must not be filled in for it.
+    unheard_book: Option<Instant>,
     /// Malayalam: a chapter and verse heard without their book, waiting for
     /// the app to look up the candidate verses ([`take_bookless_request`]).
     ///
@@ -543,6 +549,10 @@ struct PendingBookless {
     started: Instant,
 }
 
+/// How long after a book that could not be made out a chapter still belongs
+/// to it.
+const UNHEARD_BOOK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long, and for how many more finished phrases, a bookless reference
 /// waits for its verse to be read out.
 const BOOKLESS_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
@@ -567,6 +577,7 @@ impl DirectDetector {
             matcher: BookMatcher::new(),
             context: ReferenceContext::new(),
             no_context_book: false,
+            context_next_only: false,
             incomplete: None,
             recent_detections: VecDeque::with_capacity(5),
             chorus: chorus_refparse::Detector::new(),
@@ -577,6 +588,7 @@ impl DirectDetector {
             incomplete_snapshot: None,
             last_rejected_at: None,
             ml_carry: None,
+            unheard_book: None,
             bookless_request: None,
             bookless: None,
         }
@@ -799,7 +811,7 @@ impl DirectDetector {
         let fresh = self
             .ml_carry
             .as_ref()
-            .filter(|(_, at)| at.elapsed() <= ML_JOIN_GAP)
+            .filter(|(_, at)| at.elapsed() <= ML_JOIN_GAP && !chorus_refparse::malayalam::asks_for_next_verse(text))
             .map(|(t, _)| t.clone());
         let joined = match &fresh {
             Some(start) => chorus_refparse::malayalam::join_pieces(start, text),
@@ -808,9 +820,25 @@ impl DirectDetector {
         // A Malayalam preview names no book of its own: wait for the final
         // rather than fill in the last book. The quick engine often drops
         // or garbles a book name, and the last book is then wrong.
-        self.no_context_book = !is_final;
+        let unheard = self.unheard_book.is_some_and(|at| at.elapsed() <= UNHEARD_BOOK_WAIT);
+        self.no_context_book = !is_final || unheard;
+        self.context_next_only = is_final && unheard;
         let mut out = self.detect_inner(&joined, same_utterance);
         self.no_context_book = false;
+        self.context_next_only = false;
+        if is_final {
+            if !out.is_empty() {
+                self.unheard_book = None;
+            } else if unheard && chorus_refparse::malayalam::bookless_reference(text).is_some() {
+                // The speaker is now in a book we did not hear: "next verse"
+                // must not go on from the old one.
+                self.chorus.set_last(None);
+                self.context = ReferenceContext::new();
+            }
+            if chorus_refparse::malayalam::ends_with_unheard_book(text) {
+                self.unheard_book = Some(Instant::now());
+            }
+        }
         let mut bookless_started = false;
         if is_final {
             let found = !out.is_empty();
@@ -822,7 +850,10 @@ impl DirectDetector {
             // Carry on only while each piece adds something to a reference;
             // chatter in between ends it. A reference already complete but
             // for its book is not carried: its verse wording decides it.
-            self.ml_carry = if out.is_empty() && !bookless_started && chorus_refparse::malayalam::has_reference_words(text) {
+            self.ml_carry = if out.is_empty()
+                && !bookless_started
+                && !chorus_refparse::malayalam::asks_for_next_verse(text)
+                && chorus_refparse::malayalam::has_reference_words(text) {
                 chorus_refparse::malayalam::carry_tail(&joined).map(|tail| (tail, Instant::now()))
             } else {
                 None
@@ -911,7 +942,11 @@ impl DirectDetector {
             .detect(text)
             .into_iter()
             .filter(|d| d.confidence >= Confidence::Medium)
-            .filter(|d| !(self.no_context_book && d.source == chorus_refparse::Source::Context))
+            .filter(|d| {
+                !self.no_context_book
+                    || d.source != chorus_refparse::Source::Context
+                    || (self.context_next_only && d.matched.contains("next"))
+            })
             .filter_map(|d| {
                 let is_settled = d.confidence == Confidence::High
                     && d.source != chorus_refparse::Source::Fuzzy
@@ -3064,5 +3099,47 @@ mod tests {
         assert_eq!(shown.last().map(String::as_str), Some("14 15:5"), "{shown:?}");
         assert!(!shown.iter().any(|s| s == "14 5:5"), "{shown:?}");
     }
-}
 
+    /// Live test 2026-12-23: "Ezekiel" was not understood and its chapter
+    /// and verse were shown as Job, the book before it.
+    #[test]
+    fn malayalam_unheard_book_never_borrows_the_last_one() {
+        let job = "ഇയ്യോബ് അഞ്ചാം അധ്യായം ഒന്നാം വാക്യം";
+        let verse = "പതിനാറാം അധ്യായം മൂന്നാം വാക്യം";
+        assert_eq!(ml_session(&[job, "ബബബബ പ്രവചനം", verse]), ["18 5:1"]);
+        assert_eq!(ml_session(&[job, "എസ് എ കെ എൽ പ്രവചനം", verse]), ["18 5:1", "26 16:3"]);
+        // With no new book named, the last one still counts.
+        assert_eq!(ml_session(&[job, verse]), ["18 5:1", "18 16:3"]);
+    }
+
+    /// The number of a letter or book may come after its name, and the
+    /// chapter after a pause.
+    #[test]
+    fn malayalam_numbered_book_then_pause() {
+        let verse = "രണ്ടാം അധ്യായം മൂന്നാം വാക്യം";
+        for (name, shown) in [
+            ("കൊരിന്ത്യർക്ക് എഴുതിയ ഒന്നാം ലേഖനം", "46 2:3"),
+            ("തിമൊഥെയൊസിന് എഴുതിയ രണ്ടാം ലേഖനം", "55 2:3"),
+            ("രാജാക്കന്മാരുടെ ഒന്നാം പുസ്തകം", "11 2:3"),
+        ] {
+            assert_eq!(ml_session(&["ആമോസ് നാലാം അധ്യായം അഞ്ചാം വാക്യം", name, verse]), ["30 4:5", shown]);
+        }
+        assert_eq!(
+            ml_session(&["യോഹന്നാൻ എഴുതിയ മൂന്നാം ലേഖനം", "ഒന്നാം വാക്യം"]),
+            ["64 1:1"]
+        );
+    }
+
+    /// Mentioning another book must not make "next verse" forget its place.
+    #[test]
+    fn malayalam_next_verse_after_a_book_is_mentioned() {
+        assert_eq!(
+            ml_session(&[
+                "ഒന്ന് കൊരിന്ത്യർ രണ്ടാം അധ്യായം മൂന്നാം വാക്യം",
+                "ദിന ദിനവൃത്താന്തങ്ങളുടെ പുസ്തകം",
+                "അടുത്ത വാക്യം",
+            ]),
+            ["46 2:3", "46 2:4"]
+        );
+    }
+}
