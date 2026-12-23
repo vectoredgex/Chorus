@@ -162,6 +162,7 @@ describe("broadcast store sync", () => {
     const { useBroadcastStore } = await import("./broadcast-store")
     const builtin = useBroadcastStore.getState().themes[0]
     const state = useBroadcastStore.getState()
+    state.setOutputTheme("main", builtin.id)
     state.addOutput({
       id: "out-b",
       name: "Stage",
@@ -324,6 +325,51 @@ describe("migrateLegacyOutputs", () => {
     const { migrateLegacyOutputs } = await import("./broadcast-store")
     const outputs = migrateLegacyOutputs("custom-theme-1", BUILTIN_THEMES[0].id)
     expect(outputs).toHaveLength(1)
+  })
+})
+
+describe("the Sunrise look", () => {
+  const saved = new Map<string, unknown>()
+
+  beforeEach(() => {
+    vi.resetModules()
+    saved.clear()
+    vi.doMock("@tauri-apps/plugin-store", () => ({
+      load: () =>
+        Promise.resolve({
+          get: (key: string) => Promise.resolve(saved.get(key)),
+          set: (key: string, value: unknown) => Promise.resolve(saved.set(key, value)),
+          save: () => Promise.resolve(),
+        }),
+    }))
+  })
+
+  const mainThemeAfterStart = async (themeId?: string) => {
+    vi.resetModules()
+    const { hydrateBroadcastThemes, useBroadcastStore } = await import("./broadcast-store")
+    if (themeId) {
+      const [main] = useBroadcastStore.getState().outputs
+      saved.set("outputs", [{ ...main, themeId, monitorIndex: 1 }])
+    }
+    await hydrateBroadcastThemes()
+    const { activeThemeId, outputs } = useBroadcastStore.getState()
+    expect(activeThemeId).toBe(outputs[0].themeId)
+    if (themeId) expect(outputs[0].monitorIndex).toBe(1)
+    return activeThemeId
+  }
+
+  it("is what a new Chorus starts with", async () => {
+    expect(await mainThemeAfterStart()).toBe("builtin-sunrise")
+  })
+
+  it("replaces a saved built-in look once, then leaves the choice alone", async () => {
+    expect(await mainThemeAfterStart("builtin-classic-dark")).toBe("builtin-sunrise")
+    expect(await mainThemeAfterStart()).toBe("builtin-sunrise")
+    expect(await mainThemeAfterStart("builtin-classic-dark")).toBe("builtin-classic-dark")
+  })
+
+  it("never replaces a look someone made", async () => {
+    expect(await mainThemeAfterStart("my-own-look")).toBe("my-own-look")
   })
 })
 

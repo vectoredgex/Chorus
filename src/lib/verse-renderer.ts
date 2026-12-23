@@ -72,7 +72,8 @@ function ensureThemeFontsLoaded(theme: BroadcastTheme): void {
     if (requestedFontSpecs.has(spec)) continue
     requestedFontSpecs.add(spec)
     void document.fonts
-      .load(spec)
+      // Latin and Malayalam: a family may keep each script in its own file.
+      .load(spec, "Aമ")
       .then((faces) => {
         if (faces.length > 0) {
           clearCache()
@@ -681,6 +682,44 @@ export function splitVerseBlocks(verse: VerseRenderData): VerseRenderData[] {
   return blocks.length ? blocks : [verse]
 }
 
+interface StyledBlock {
+  verse: VerseRenderData
+  theme: BroadcastTheme
+  /** Font size relative to the fitted verse size. */
+  scale: number
+}
+
+/** The verse's blocks in drawing order, each with the style it is drawn in. */
+function styledBlocks(theme: BroadcastTheme, verse: VerseRenderData): StyledBlock[] {
+  const blocks = splitVerseBlocks(verse)
+  const style = theme.bilingual
+  if (!style || blocks.length < 2) {
+    return blocks.map((block) => ({ verse: block, theme, scale: 1 }))
+  }
+  const secondTheme: BroadcastTheme = {
+    ...theme,
+    verseText: {
+      ...theme.verseText,
+      color: style.secondColor,
+      fontWeight: style.secondWeight,
+    },
+  }
+  return (style.malayalamFirst ? blocks.reverse() : blocks).map((block, i) => ({
+    verse: block,
+    theme: i === 0 ? theme : secondTheme,
+    scale: i === 0 ? 1 : style.secondScale,
+  }))
+}
+
+/** The reference line: in both languages when the theme lays out both. */
+function referenceText(theme: BroadcastTheme, verse: VerseRenderData): string {
+  const ml = verse.malayalamReference
+  if (!theme.bilingual || !ml) return verse.reference
+  return theme.bilingual.malayalamFirst
+    ? `${ml}  ·  ${verse.reference}`
+    : `${verse.reference}  ·  ${ml}`
+}
+
 /** Space between stacked blocks, as a fraction of one line height. */
 const BLOCK_GAP_LINES = 0.6
 
@@ -693,15 +732,20 @@ function drawVerseText(
   startY: number,
   scaledFontSize?: number
 ): number {
-  const blocks = splitVerseBlocks(verse)
-  if (blocks.length === 1) {
-    return drawVerseBlock(ctx, theme, verse, textRectX, textRectWidth, startY, scaledFontSize)
-  }
-  const gap = (scaledFontSize ?? theme.verseText.fontSize) * theme.verseText.lineHeight * BLOCK_GAP_LINES
+  const fontSize = scaledFontSize ?? theme.verseText.fontSize
+  const gap = fontSize * theme.verseText.lineHeight * BLOCK_GAP_LINES
   let y = startY
-  for (const [i, block] of blocks.entries()) {
+  for (const [i, block] of styledBlocks(theme, verse).entries()) {
     if (i > 0) y += gap
-    y += drawVerseBlock(ctx, theme, block, textRectX, textRectWidth, y, scaledFontSize)
+    y += drawVerseBlock(
+      ctx,
+      block.theme,
+      block.verse,
+      textRectX,
+      textRectWidth,
+      y,
+      fontSize * block.scale
+    )
   }
   return y - startY
 }
@@ -840,6 +884,9 @@ function buildScaledTheme(
       bottom: theme.layout.padding.bottom * scale,
       left: theme.layout.padding.left * scale,
     },
+    ...(theme.layout.referenceGap !== undefined && {
+      referenceGap: theme.layout.referenceGap * scale,
+    }),
   }
   return {
     ...theme,
@@ -999,14 +1046,13 @@ export function measureVerseHeight(
   )
   const effectiveFontSize = fontSizeOverride ?? vt.fontSize
   const lineHeightPx = effectiveFontSize * vt.lineHeight
-  const blocks = splitVerseBlocks(verse)
   let height = 0
   let widest = 1
-  for (const [i, block] of blocks.entries()) {
+  for (const [i, block] of styledBlocks(theme, verse).entries()) {
     if (i > 0) height += lineHeightPx * BLOCK_GAP_LINES
-    const handle = prepareVerseInline(theme, block, effectiveFontSize)
+    const handle = prepareVerseInline(block.theme, block.verse, effectiveFontSize * block.scale)
     if (!handle) {
-      height += lineHeightPx
+      height += lineHeightPx * block.scale
       continue
     }
     const stats = measureRichInlineStats(handle.prepared, Math.max(1, textRectWidth))
@@ -1014,7 +1060,7 @@ export function measureVerseHeight(
       verseAlign === "justify" && stats.lineCount > 1
         ? textRectWidth
         : stats.maxLineWidth
-    height += Math.max(1, stats.lineCount) * lineHeightPx
+    height += Math.max(1, stats.lineCount) * lineHeightPx * block.scale
     widest = Math.max(widest, maxLineWidth)
   }
   return { height: Math.max(1, height), maxLineWidth: Math.max(1, widest) }
@@ -1064,6 +1110,38 @@ export function computeVerseLayoutMetrics(
   options?: RenderOptions
 ): VerseLayoutMetrics {
   ensureThemeFontsLoaded(theme)
+  const long = theme.layout.longVerse
+  if (long && verse && theme.layout.mode !== "free") {
+    // Decided at full size, so a small preview wraps like the big screen.
+    const { fittedVerseFontSize } = layoutVerse(ctx, theme, verse)
+    if (fittedVerseFontSize !== undefined && fittedVerseFontSize < long.below) {
+      return layoutVerse(ctx, longVerseTheme(theme, long), verse, options)
+    }
+  }
+  return layoutVerse(ctx, theme, verse, options)
+}
+
+/** The theme with the wider text column it uses for long verses. */
+function longVerseTheme(
+  theme: BroadcastTheme,
+  long: NonNullable<BroadcastTheme["layout"]["longVerse"]>
+): BroadcastTheme {
+  return {
+    ...theme,
+    verseText: { ...theme.verseText, fontSize: long.fontSize },
+    layout: {
+      ...theme.layout,
+      padding: { ...theme.layout.padding, right: long.paddingRight },
+    },
+  }
+}
+
+function layoutVerse(
+  ctx: CanvasRenderingContext2D,
+  theme: BroadcastTheme,
+  verse: VerseRenderData | null,
+  options?: RenderOptions
+): VerseLayoutMetrics {
   const scale = options?.scale ?? 1
   const scaledTheme = buildScaledTheme(theme, scale)
   const canvasW = scaledTheme.resolution.width
@@ -1159,8 +1237,8 @@ export function computeVerseLayoutMetrics(
 
   const refText = applyTextTransform(
     scaledTheme.reference.uppercase
-      ? verse.reference.toUpperCase()
-      : verse.reference,
+      ? referenceText(scaledTheme, verse).toUpperCase()
+      : referenceText(scaledTheme, verse),
     resolveTextTransform(scaledTheme.reference.textTransform)
   )
   const measureReferenceWidth = (maxWidth: number) => {
@@ -1488,7 +1566,7 @@ function renderVerseImpl(
     drawReference(
       ctx,
       scaledTheme,
-      verse.reference,
+      referenceText(scaledTheme, verse),
       referenceArea.x,
       referenceArea.width,
       referenceRect.y

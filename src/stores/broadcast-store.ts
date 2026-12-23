@@ -9,7 +9,7 @@ import type {
   VerseRenderData,
 } from "@/types"
 import { MAIN_OUTPUT_ID, defaultNdiSettings, outputWindowLabel } from "@/types"
-import { BUILTIN_THEMES, LOWER_THIRDS, CLASSIC_DARK } from "@/lib/builtin-themes"
+import { BUILTIN_THEMES, CLASSIC_DARK, DEFAULT_THEME, LOWER_THIRDS } from "@/lib/builtin-themes"
 import { normalizeTheme } from "@/lib/theme-migrations"
 
 type SelectedElement = "verse" | "reference" | null
@@ -124,7 +124,7 @@ function defaultMainOutput(): BroadcastOutput {
     id: MAIN_OUTPUT_ID,
     name: "Main Display",
     type: "display",
-    themeId: BUILTIN_THEMES[0].id,
+    themeId: DEFAULT_THEME.id,
     monitorIndex: 0,
     // Keeps the pre-multi-output source name so upgrading users' NDI
     // receivers stay bound after the migration.
@@ -144,7 +144,7 @@ export function migrateLegacyOutputs(
   const main = defaultMainOutput()
   if (activeThemeId) main.themeId = activeThemeId
   const outputs = [main]
-  if (altActiveThemeId && altActiveThemeId !== BUILTIN_THEMES[0].id) {
+  if (altActiveThemeId && altActiveThemeId !== CLASSIC_DARK.id) {
     outputs.push({
       id: "alt",
       name: "Alternate Output",
@@ -157,9 +157,21 @@ export function migrateLegacyOutputs(
   return outputs
 }
 
+/**
+ * Sunrise became the Chorus look after people had saved another one. Runs once,
+ * so any look picked afterwards stays; a look someone made is never replaced.
+ */
+export function switchMainToSunrise(outputs: BroadcastOutput[]): BroadcastOutput[] {
+  return outputs.map((o) =>
+    o.id === MAIN_OUTPUT_ID && BUILTIN_THEMES.some((t) => t.id === o.themeId)
+      ? { ...o, themeId: DEFAULT_THEME.id }
+      : o
+  )
+}
+
 export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   themes: [...BUILTIN_THEMES],
-  activeThemeId: BUILTIN_THEMES[0].id,
+  activeThemeId: DEFAULT_THEME.id,
   outputs: [defaultMainOutput()],
   outputStatus: {},
   isLive: false,
@@ -443,6 +455,12 @@ export function hydrateBroadcastThemes(): Promise<void> {
         outputs && Array.isArray(outputs) && outputs.length > 0
           ? outputs
           : migrateLegacyOutputs(activeId, altActiveId)
+      if (!(await store.get("sunriseApplied"))) {
+        patch.outputs = switchMainToSunrise(patch.outputs)
+        await store.set("outputs", patch.outputs)
+        await store.set("sunriseApplied", true)
+        await store.save()
+      }
       const main = patch.outputs.find((o) => o.id === MAIN_OUTPUT_ID)
       if (main) patch.activeThemeId = main.themeId
       if (typeof autoLive === "boolean") patch.autoLive = autoLive

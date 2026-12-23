@@ -5,6 +5,7 @@
 @import "@fontsource-variable/source-serif-4";
 @import "@fontsource/geist-mono";
 @import "@fontsource-variable/inter";
+@import "./chorus-fonts.css";
 
 @custom-variant dark (&:is(.dark *));
 

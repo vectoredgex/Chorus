@@ -34,6 +34,7 @@ interface BroadcastPayload {
 
 function BroadcastCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const fadeCanvasRef = useRef<HTMLCanvasElement>(null)
   const latestData = useRef<BroadcastPayload | null>(null)
   const ndiConfigRef = useRef<NdiConfigEventPayload>({
     active: false,
@@ -82,6 +83,26 @@ function BroadcastCanvas() {
       logDebug("renderVerse returned null; drew fallback frame")
     }
   }, [logDebug])
+
+  /**
+   * Lay the frame now showing over the canvas and fade it out, so the frame
+   * drawn next comes in softly. The canvas itself always holds the finished
+   * frame, so NDI sends whole pictures.
+   */
+  const fadeFromCurrent = useCallback((theme: BroadcastTheme) => {
+    const canvas = canvasRef.current
+    const overlay = fadeCanvasRef.current
+    const ctx = overlay?.getContext("2d")
+    if (!canvas || !overlay || !ctx || theme.transition?.type !== "fade") return
+    overlay.width = canvas.width
+    overlay.height = canvas.height
+    ctx.drawImage(canvas, 0, 0)
+    overlay.getAnimations().forEach((a) => a.cancel())
+    overlay.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: theme.transition.duration,
+      easing: theme.transition.easing,
+    })
+  }, [])
 
   // Redraw once a theme's images land. The burst matters: without it NDI
   // receivers keep the flat fallback frame until the 2s keepalive fires.
@@ -173,9 +194,14 @@ function BroadcastCanvas() {
     const currentWindow = getCurrentWebviewWindow()
     logDebug("Listener registration started", { label: currentWindow.label })
     const unlisten = currentWindow.listen<BroadcastPayload>("broadcast:verse-update", (event) => {
+      const previous = latestData.current
       latestData.current = {
         ...event.payload,
         theme: normalizeTheme(event.payload.theme),
+      }
+      // Not for repeats of the same verse, nor while a look is being edited.
+      if (previous && JSON.stringify(previous.verse) !== JSON.stringify(event.payload.verse)) {
+        fadeFromCurrent(latestData.current.theme)
       }
       preloadThemeAssets(event.payload.theme)
       logDebug("Received broadcast:verse-update", {
@@ -229,7 +255,7 @@ function BroadcastCanvas() {
       unlisten.then((fn) => fn())
       unlistenNdiConfig.then((fn) => fn())
     }
-  }, [draw, logDebug, preloadThemeAssets, pushNdiFrame, pushNdiBurst])
+  }, [draw, fadeFromCurrent, logDebug, preloadThemeAssets, pushNdiFrame, pushNdiBurst])
 
   // Slow keepalive: push one frame every 2s if idle (prevents NDI receivers from dropping the source)
   useEffect(() => {
@@ -241,16 +267,21 @@ function BroadcastCanvas() {
     return () => clearInterval(timer)
   }, [pushNdiFrame])
 
+  const fill = {
+    width: "100vw",
+    height: "100vh",
+    display: "block",
+    objectFit: "contain",
+  } as const
+
   return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        width: "100vw",
-        height: "100vh",
-        display: "block",
-        objectFit: "contain",
-      }}
-    />
+    <>
+      <canvas ref={canvasRef} style={fill} />
+      <canvas
+        ref={fadeCanvasRef}
+        style={{ ...fill, position: "fixed", inset: 0, opacity: 0, pointerEvents: "none" }}
+      />
+    </>
   )
 }
 

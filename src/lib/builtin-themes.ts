@@ -319,11 +319,94 @@ const BANNER_SPLIT: BroadcastTheme = {
   },
 }
 
+/**
+ * The Chorus look: Malayalam, then English in the same size, on the dark side of
+ * a misty sunrise. The picture is already darkened on the left for the words.
+ */
+const SUNRISE: BroadcastTheme = {
+  ...baseTheme,
+  id: "builtin-sunrise",
+  name: "Sunrise",
+  background: {
+    type: "image",
+    color: "#030a1a",
+    gradient: null,
+    image: { url: "/themes/sunrise.jpg", fit: "cover", blur: 0, brightness: 100, tint: null },
+  },
+  textBox: {
+    enabled: false,
+    color: "#000000",
+    opacity: 0,
+    borderRadius: 0,
+    padding: 0,
+    image: null,
+  },
+  verseText: {
+    fontFamily: "Anek",
+    fontSize: 75,
+    fontWeight: 700,
+    color: "#ffffff",
+    horizontalAlign: "left",
+    verticalAlign: "middle",
+    textTransform: "none",
+    textDecoration: "none",
+    lineHeight: 1.42,
+    letterSpacing: 0,
+    shadow: null,
+    outline: null,
+  },
+  bilingual: {
+    malayalamFirst: true,
+    // Anek's Latin letters are drawn smaller than its Malayalam ones; this
+    // makes the two look the same size.
+    secondScale: 1.06,
+    secondColor: "#cfd6de",
+    secondWeight: 500,
+  },
+  verseNumbers: { visible: false, fontSize: 20, color: "#ffc873", superscript: true },
+  reference: {
+    fontFamily: "Anek",
+    fontSize: 48,
+    fontWeight: 700,
+    color: "#ffc873",
+    horizontalAlign: "left",
+    verticalAlign: "middle",
+    textTransform: "none",
+    textDecoration: "none",
+    uppercase: false,
+    letterSpacing: 0,
+    position: "below",
+  },
+  layout: {
+    anchor: "center",
+    offsetX: 0,
+    offsetY: 0,
+    padding: { top: 100, right: 518, bottom: 90, left: 134 },
+    longVerse: { below: 66, fontSize: 63, paddingRight: 365 },
+    textAlign: "left",
+    backgroundWidth: 100,
+    backgroundHeight: 100,
+    textAreaWidth: 100,
+    textAreaHeight: 100,
+    referenceGap: 44,
+  },
+  transition: {
+    type: "fade",
+    duration: 300,
+    easing: "ease-in-out",
+    direction: "up",
+  },
+}
+
 export const BUILTIN_THEMES: BroadcastTheme[] = [
   CLASSIC_DARK,
   MODERN_LIGHT,
   LOWER_THIRDS,
   BANNER_SPLIT,
+  SUNRISE,
 ]
 
-export { CLASSIC_DARK, LOWER_THIRDS }
+/** The look a new Chorus starts with. */
+export const DEFAULT_THEME = SUNRISE
+
+export { CLASSIC_DARK, LOWER_THIRDS, SUNRISE }

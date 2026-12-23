@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { LevelMeter } from "@/components/ui/level-meter"
 import { LiveIndicator } from "@/components/ui/live-indicator"
-import { Badge } from "@/components/ui/badge"
 import { MicIcon, PaletteIcon, CastIcon, SunIcon, MoonIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsDialog } from "@/components/settings-dialog"
@@ -21,14 +20,11 @@ export function TransportBar() {
       data-slot="transport-bar"
       className="col-span-4 flex h-14 items-center justify-between border-b border-border  bg-card px-3"
     >
-      {/* Left: Logo + Plan Badge */}
+      {/* Left: Logo */}
       <div className="flex items-center gap-2.5">
         <span className="text-sm font-semibold tracking-tight text-foreground">
           Chorus
         </span>
-        <Badge variant="outline" className="text-[0.5625rem] uppercase">
-          Free
-        </Badge>
       </div>
 
       {/* Right: Audio + Status + Settings */}

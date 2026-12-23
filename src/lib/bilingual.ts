@@ -52,7 +52,8 @@ export function topTranslation<T extends TranslationLike>(
 export function buildVerseRenderData(
   verse: Verse,
   abbreviation: string,
-  malayalamText?: string | null
+  malayalamText?: string | null,
+  malayalamBook?: string | null
 ): VerseRenderData {
   const segments: VerseRenderData["segments"] = [
     { verseNumber: verse.verse, text: verse.text },
@@ -61,8 +62,12 @@ export function buildVerseRenderData(
   if (ml && ml !== verse.text.trim()) {
     segments.push({ text: ml, newBlock: true })
   }
+  const bilingual = segments.length > 1 && malayalamBook?.trim()
   return {
     reference: `${verse.book_name} ${verse.chapter}:${verse.verse} (${abbreviation})`,
+    ...(bilingual && {
+      malayalamReference: `${bilingual} ${verse.chapter}:${verse.verse}`,
+    }),
     segments,
   }
 }
@@ -131,16 +136,18 @@ export async function resolveBilingual(
     }
   }
 
-  let malayalamText: string | null = null
+  let malayalam: Verse | null = null
   const ml = bilingual ? findMalayalamTranslation(translations) : undefined
   if (ml && !isMalayalam(top)) {
     try {
-      const v = await getVerseCached(ml.id, verse.book_number, verse.chapter, verse.verse)
-      malayalamText = v?.text ?? null
+      malayalam = await getVerseCached(ml.id, verse.book_number, verse.chapter, verse.verse)
     } catch {
-      malayalamText = null
+      malayalam = null
     }
   }
 
-  return { top: topVerse, render: buildVerseRenderData(topVerse, topAbbrev, malayalamText) }
+  return {
+    top: topVerse,
+    render: buildVerseRenderData(topVerse, topAbbrev, malayalam?.text, malayalam?.book_name),
+  }
 }

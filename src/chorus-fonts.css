@@ -1,0 +1,17 @@
+/* Anek (SIL Open Font License, see assets/fonts/Anek-OFL.txt): one family for
+   both languages. Kept in the repo rather than as a package, so a plain
+   `git pull` is enough to get it. The zero-width joiners belong to Malayalam. */
+@font-face {
+  font-family: "Anek";
+  font-weight: 100 800;
+  font-display: block;
+  src: url("./assets/fonts/anek-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2000-200B, U+2010-206F;
+}
+@font-face {
+  font-family: "Anek";
+  font-weight: 100 800;
+  font-display: block;
+  src: url("./assets/fonts/anek-malayalam.woff2") format("woff2");
+  unicode-range: U+0D00-0D7F, U+200C-200D, U+25CC;
+}

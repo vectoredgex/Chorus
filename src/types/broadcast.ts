@@ -7,6 +7,8 @@ export interface VerseSegment {
 
 export interface VerseRenderData {
   reference: string
+  /** The Malayalam reference ("യോഹന്നാൻ 3:16") when the verse shows in both languages. */
+  malayalamReference?: string
   segments: VerseSegment[]
 }
 
@@ -94,6 +96,17 @@ export interface BroadcastTheme {
     /** Optional plate behind the verse text alone. Absent means none. */
     surface?: SurfaceFill
   }
+  /**
+   * How the two languages of a verse share the screen (Chorus). Absent:
+   * English first, both in the same style. Verses in one language ignore it.
+   */
+  bilingual?: {
+    malayalamFirst: boolean
+    /** Size of the second language, as a fraction of the first. */
+    secondScale: number
+    secondColor: string
+    secondWeight: number
+  }
   verseNumbers: {
     visible: boolean
     fontSize: number
@@ -133,6 +146,11 @@ export interface BroadcastTheme {
     textAreaWidth: number
     textAreaHeight: number
     referenceGap?: number
+    /**
+     * Wider text column for long verses: used when the verse text would have
+     * to shrink under `below` px to fit the normal one.
+     */
+    longVerse?: { below: number; fontSize: number; paddingRight: number }
     /** "stacked" (default): reference + verse flow as one block. "free": each is positioned by its box. */
     mode?: "stacked" | "free"
     referenceBox?: ElementBox

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 
 /** Webfonts bundled with the app (fontsource imports in index.css / broadcast-fonts.css). */
 export const BUNDLED_FONTS = [
+  "Anek",
   "Geist Variable",
   "Source Serif 4 Variable",
   "Inter Variable",

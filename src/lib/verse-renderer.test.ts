@@ -58,7 +58,7 @@ vi.mock("@chenglou/pretext/rich-inline", () => {
 })
 
 import { computeVerseLayoutMetrics, renderVerse } from "./verse-renderer"
-import { BUILTIN_THEMES } from "./builtin-themes"
+import { BUILTIN_THEMES, SUNRISE } from "./builtin-themes"
 
 function stubCtx(): CanvasRenderingContext2D {
   let font = "16px test"
@@ -530,5 +530,46 @@ describe("computeVerseLayoutMetrics — background region", () => {
     expect(
       fills.some((c) => c.args[2] === 1920 && c.args[3] === 1080)
     ).toBe(false)
+  })
+})
+
+describe("the Sunrise look", () => {
+  const short: VerseRenderData = {
+    reference: "John 11:35 (NIV)",
+    malayalamReference: "യോഹന്നാൻ 11:35",
+    segments: [
+      { verseNumber: 35, text: "Jesus wept." },
+      { text: "യേശു കണ്ണുനീർ വാർത്തു.", newBlock: true },
+    ],
+  }
+  const long: VerseRenderData = {
+    ...short,
+    segments: [
+      { verseNumber: 9, text: "and they wrote to every province ".repeat(12) },
+      { text: "അവർ എല്ലാ സംസ്ഥാനങ്ങൾക്കും എഴുതി ".repeat(12), newBlock: true },
+    ],
+  }
+
+  it("draws both references, and only one for a verse in one language", () => {
+    const drawn = (verse: VerseRenderData) => {
+      const { ctx, calls } = recordingCtx()
+      renderVerse(ctx, SUNRISE, verse)
+      return calls.filter((c) => c.method === "fillText").map((c) => c.args[0])
+    }
+    expect(drawn(short)).toContain("യോഹന്നാൻ 11:35  ·  John 11:35 (NIV)")
+    expect(
+      drawn({ reference: "John 11:35 (NIV)", segments: [short.segments[0]] })
+    ).toContain("John 11:35 (NIV)")
+  })
+
+  it("gives long verses the wider column, in small previews too", () => {
+    const width = (verse: VerseRenderData, scale: number) =>
+      computeVerseLayoutMetrics(stubCtx(), SUNRISE, verse, { scale }).textRect.width / scale
+    const { left, right } = SUNRISE.layout.padding
+    const longRight = SUNRISE.layout.longVerse!.paddingRight
+    for (const scale of [1, 0.2]) {
+      expect(width(short, scale)).toBeCloseTo(1920 - left - right)
+      expect(width(long, scale)).toBeCloseTo(1920 - left - longRight)
+    }
   })
 })
