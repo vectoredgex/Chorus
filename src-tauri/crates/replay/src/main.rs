@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rhema_detection::{DirectDetector, PartialConfirmer};
+use rhema_detection::{DirectDetector, PartialConfirmer, EarlyListener};
 use rhema_stt::{SttProvider, TranscriptEvent, WhisperProvider};
 
 const BOOKS: [&str; 66] = [
@@ -243,11 +243,31 @@ async fn main() {
 
     let mut detector = DirectDetector::new();
     let mut confirmer = PartialConfirmer::new();
+    let mut early = EarlyListener::new();
+    let mut phrase = 0;
     let mut found: Vec<(f64, String)> = Vec::new();
 
     while let Some(event) = event_rx.recv().await {
         let t = started.elapsed().as_secs_f64();
         let (text, is_final) = match event {
+            TranscriptEvent::Phrase(n) => {
+                phrase = n;
+                continue;
+            }
+            TranscriptEvent::PartialAhead { phrase: p, before, transcript } => {
+                let at = mmss(fed.load(Ordering::Relaxed));
+                println!("[{at}] ahead   {transcript:?}");
+                let results = early.hear(p, &before, &transcript);
+                early.note_shown(p, &results);
+                for d in results {
+                    let r = show(&d);
+                    if found.last().map(|(_, x)| x) != Some(&r) {
+                        println!("[{at}]   -> VERSE {r} (early)");
+                        found.push((t, r));
+                    }
+                }
+                continue;
+            }
             TranscriptEvent::Partial { transcript, .. } => (transcript, false),
             TranscriptEvent::Final { transcript, .. } => (transcript, true),
             TranscriptEvent::Disconnected => break,
@@ -256,7 +276,11 @@ async fn main() {
         let at = mmss(fed.load(Ordering::Relaxed));
         println!("[{at}] {} {text:?}", if is_final { "FINAL  " } else { "partial" });
         let detected = detector.detect_utterance(&text, is_final);
-        let results = confirmer.filter_settled(detected, is_final, detector.settled());
+        let mut results = confirmer.filter_settled(detected, is_final, detector.settled());
+        early.keep_newest_on_screen(phrase, &mut results);
+        if is_final {
+            early.finished(phrase);
+        }
         for d in results {
             let r = show(&d);
             rhema_stt::whisper::set_context_hint(&r);

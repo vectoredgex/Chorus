@@ -21,6 +21,16 @@ pub enum TranscriptEvent {
         confidence: f64,
         speech_final: bool,
     },
+    /// A preview of phrase number `phrase` while an earlier phrase is still
+    /// being written. `before` is the last preview of the phrase before it.
+    PartialAhead {
+        phrase: u64,
+        before: String,
+        transcript: String,
+    },
+    /// The partials and finals that follow belong to this phrase. Sent only
+    /// by engines that also send `PartialAhead`.
+    Phrase(u64),
     UtteranceEnd,
     SpeechStarted,
     Error(String),

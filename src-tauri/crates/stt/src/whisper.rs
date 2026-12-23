@@ -167,7 +167,7 @@ const VAD_MAX_UTTERANCE_FRAMES: usize = 15_000 / 20;
 /// would pass `MERGE_MAX_SAMPLES`; the phrases that did not fit are joined
 /// into a second batch (keeping only its newest `MERGE_MAX_SAMPLES` if
 /// Whisper is that far behind) which is transcribed next.
-fn merge_queued_finals(first: Vec<i16>, queued: Vec<Job>) -> (Vec<i16>, Option<Job>) {
+pub(crate) fn merge_queued_finals(first: Vec<i16>, queued: Vec<Job>) -> (Vec<i16>, Option<Job>) {
     fn join(into: &mut Vec<i16>, audio: &[i16]) {
         if !into.is_empty() {
             into.resize(into.len() + MERGE_GAP_SAMPLES, 0);

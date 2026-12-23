@@ -25,7 +25,8 @@ const REPEAT_WAIT: Duration = Duration::from_secs(20);
 /// How long a verse read out overrides a misheard reference to it.
 const CORRECTS_FOR: Duration = Duration::from_secs(10);
 
-type Ref = (i32, i32, i32);
+/// Book, chapter and verse numbers.
+pub type Ref = (i32, i32, i32);
 
 const fn key(m: &QuoteMatch) -> Ref {
     (m.book, m.chapter, m.verse)
@@ -118,6 +119,30 @@ impl MalayalamQuotes {
         self.announced.push_back((key(&m), now));
         self.current = Some((key(&m), now));
         Some(m)
+    }
+
+    /// Like [`hear`](Self::hear) for a preview of a phrase whose
+    /// predecessor is still being written: `before`, a preview of that
+    /// phrase, stands in for its final text.
+    pub fn hear_early(&mut self, index: &VerseIndex, before: &str, text: &str, now: Instant) -> Option<QuoteMatch> {
+        let last_final = self.last_final.replace((before.to_string(), now));
+        // The number may have changed in the phrase not written yet.
+        let number = self.number.take();
+        let found = self.hear(index, text, false, now);
+        self.last_final = last_final;
+        self.number = number;
+        found
+    }
+
+    /// The verse the reading may go on from.
+    pub const fn current(&self) -> Option<(Ref, Instant)> {
+        self.current
+    }
+
+    /// Puts back what [`current`](Self::current) gave, after a phrase older
+    /// than the verse on screen was handled.
+    pub const fn set_current(&mut self, current: Option<(Ref, Instant)>) {
+        self.current = current;
     }
 
     /// A spoken reference was shown: the reading may go on from there.

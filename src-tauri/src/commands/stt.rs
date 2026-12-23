@@ -299,7 +299,8 @@ pub async fn start_transcription(
                 &|p| rhema_stt::indic_transcribe::model_present(p),
                 "download:malayalam-it",
             )?;
-            // They take turns, so each may use about one thread per core.
+            // About one thread per core each. They can overlap; the quick one
+            // then rests half the time (see `malayalam_combo`).
             let half = (std::thread::available_parallelism().map_or(8, usize::from) / 2).max(2);
             let accurate_threads = std::env::var("CHORUS_IT_THREADS")
                 .ok()
@@ -538,9 +539,9 @@ pub async fn start_transcription(
     let event_app = app.clone();
 
     // Background detection channel — direct + reading mode + FTS, non-blocking.
-    // Carries (transcript, is_final): partials get instant direct-reference
+    // Carries [`Heard`]: partials get instant direct-reference
     // detection; finals get the full pipeline.
-    let (detect_tx, mut detect_rx) = tokio::sync::mpsc::channel::<(String, bool)>(16);
+    let (detect_tx, mut detect_rx) = tokio::sync::mpsc::channel::<Heard>(16);
 
     // [DIAG] Counters so we can see whether transcripts are being dropped
     // because the detection worker can't keep up. Logged every 25 sends
@@ -573,16 +574,33 @@ pub async fn start_transcription(
         // way, and an identical one is exactly that. Skipping it made the
         // verse wait for the final (live test: Exodus 2:3 took 2 s instead of
         // ~0.7 s). Direct detection is cheap enough to run on every partial.
-        while let Some((transcript, is_final)) = detect_rx.recv().await {
+        let early = Arc::new(Mutex::new(rhema_detection::EarlyListener::new()));
+        while let Some(heard) = detect_rx.recv().await {
             let app_clone = det_app.clone();
+            let early = early.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let mut early = early.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (transcript, is_final, phrase) = match heard {
+                    Heard::Text { transcript, is_final, phrase } => (transcript, is_final, phrase),
+                    Heard::Ahead { phrase, before, transcript } => {
+                        run_early_detection(&app_clone, &mut early, phrase, &before, &transcript);
+                        return;
+                    }
+                };
                 log::info!(
                     "[LAT] worker start t={} final={is_final} {:?}",
                     epoch_ms(),
                     truncate_safe(&transcript, 40)
                 );
-                let direct_found = run_direct_detection(&app_clone, &transcript, is_final);
+                let direct_found = run_direct_detection(&app_clone, &transcript, is_final, &mut early, phrase);
                 if !is_final {
+                    return;
+                }
+                // Reading mode must not follow a phrase older than the
+                // verse on screen.
+                let late = early.is_late(phrase);
+                early.finished(phrase);
+                if late {
                     return;
                 }
                 check_reading_mode(&app_clone, &transcript, direct_found);
@@ -600,6 +618,8 @@ pub async fn start_transcription(
     let detect_dropped_evt = detect_dropped.clone();
 
     tauri::async_runtime::spawn(async move {
+        // The phrase the partials and finals belong to (0: not numbered).
+        let mut phrase = 0;
         while let Some(event) = event_rx.recv().await {
             if !evt_active.load(Ordering::SeqCst) {
                 break;
@@ -627,7 +647,11 @@ pub async fn start_transcription(
                         // reference is legible seconds before Deepgram issues
                         // the final. Dropped silently if the worker is busy —
                         // the final always follows and re-runs detection.
-                        let _ = detect_tx.try_send((transcript.clone(), false));
+                        let _ = detect_tx.try_send(Heard::Text {
+                            transcript: transcript.clone(),
+                            is_final: false,
+                            phrase,
+                        });
                         log::debug!("[EVT] Partial processed in {:?}", t0.elapsed());
                     }
                 }
@@ -656,7 +680,7 @@ pub async fn start_transcription(
 
                         // Fire-and-forget: detection runs in background thread pool.
                         // Event consumer proceeds immediately to next transcript.
-                        match detect_tx.try_send((transcript.clone(), true)) {
+                        match detect_tx.try_send(Heard::Text { transcript: transcript.clone(), is_final: true, phrase }) {
                             Ok(()) => {
                                 let n = detect_sent_evt.fetch_add(1, Ordering::Relaxed) + 1;
                                 if n % 25 == 0 {
@@ -679,6 +703,13 @@ pub async fn start_transcription(
 
                         log::debug!("[EVT] Final processed in {:?} ({:?})", t0.elapsed(), truncate_safe(&transcript, 40));
                     }
+                }
+                TranscriptEvent::Phrase(n) => phrase = n,
+                // Not shown as text: the transcript panel is still on the
+                // phrase before.
+                TranscriptEvent::PartialAhead { phrase, before, transcript } => {
+                    log::info!("[LAT] ahead t={} {:?}", epoch_ms(), truncate_safe(&transcript, 60));
+                    let _ = detect_tx.try_send(Heard::Ahead { phrase, before, transcript });
                 }
                 TranscriptEvent::UtteranceEnd => {}
                 TranscriptEvent::SpeechStarted => {
@@ -703,6 +734,37 @@ pub async fn start_transcription(
     });
 
     Ok(())
+}
+
+/// What the detection worker is given.
+enum Heard {
+    Text { transcript: String, is_final: bool, phrase: u64 },
+    /// A preview of a phrase while the one before it is still being written.
+    Ahead { phrase: u64, before: String, transcript: String },
+}
+
+/// Looks for a verse in a preview that runs ahead of the finished text.
+/// Leaves the main detector alone: it is still on the phrase before.
+fn run_early_detection(
+    app: &AppHandle,
+    early: &mut rhema_detection::EarlyListener,
+    phrase: u64,
+    before: &str,
+    transcript: &str,
+) {
+    let t0 = std::time::Instant::now();
+    let refs = early.hear(phrase, before, transcript);
+    let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
+    let found = with_verse_read_out(app, transcript, Look::Early { before }, refs);
+    if let Some(v) = found.iter().map(|d| &d.verse_ref).find(|v| !named.contains(v)) {
+        early.note_read_out(phrase, (v.book_number, v.chapter, v.verse_start));
+    }
+    if found.is_empty() {
+        return;
+    }
+    log::info!("[EARLY] verse found while the phrase before is still being written");
+    early.note_shown(phrase, &found);
+    emit_direct(app, found, transcript, t0);
 }
 
 /// Run direct (regex/pattern) detection only. Instant, no ONNX.
@@ -764,8 +826,14 @@ fn resolve_bookless(
     detector.supply_bookless_texts(req.chapter, req.verse, texts)
 }
 
-fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bool {
-    use rhema_detection::{DirectDetector, DetectionMerger};
+fn run_direct_detection(
+    app: &AppHandle,
+    transcript: &str,
+    is_final: bool,
+    early: &mut rhema_detection::EarlyListener,
+    phrase: u64,
+) -> bool {
+    use rhema_detection::DirectDetector;
 
     let t0 = std::time::Instant::now();
     let detector_state: State<'_, Mutex<DirectDetector>> = app.state();
@@ -776,6 +844,10 @@ fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bo
             return false;
         }
     };
+    if let Some((book, chapter, verse)) = early.take_read_out(phrase) {
+        // On screen already; "the next verse" goes on from it.
+        let _ = detector.note_read_out(book, chapter, verse, "", 0.88);
+    }
     let mut direct_results = detector.detect_utterance(transcript, is_final);
     let settled = detector.settled().to_vec();
     let bookless = detector.take_bookless_request();
@@ -788,7 +860,28 @@ fn run_direct_detection(app: &AppHandle, transcript: &str, is_final: bool) -> bo
         Err(_) => direct_results,
     };
 
-    let direct_results = with_verse_read_out(app, transcript, is_final, direct_results);
+    // A phrase older than the verse on screen must not move the reading back.
+    let late = early.is_late(phrase);
+    let reading = ML_QUOTES.lock().ok().and_then(|q| q.current());
+    let mut direct_results = with_verse_read_out(app, transcript, Look::Main { is_final }, direct_results);
+    if late {
+        if let Ok(mut quotes) = ML_QUOTES.lock() {
+            quotes.set_current(reading);
+        }
+    }
+    early.keep_newest_on_screen(phrase, &mut direct_results);
+    emit_direct(app, direct_results, transcript, t0)
+}
+
+/// Sends the verses found to the screen. Returns true if one of them has
+/// high confidence.
+fn emit_direct(
+    app: &AppHandle,
+    direct_results: Vec<rhema_detection::Detection>,
+    transcript: &str,
+    t0: std::time::Instant,
+) -> bool {
+    use rhema_detection::DetectionMerger;
 
     if direct_results.is_empty() {
         return false;
@@ -915,13 +1008,21 @@ fn ml_verse_index(app: &AppHandle) -> Option<&'static rhema_detection::Malayalam
 /// Malayalam verses recognised by their wording while they are read out.
 static ML_QUOTES: Mutex<rhema_detection::MalayalamQuotes> = Mutex::new(rhema_detection::MalayalamQuotes::new());
 
+/// Which text a verse is looked for in.
+#[derive(Clone, Copy)]
+enum Look<'a> {
+    Main { is_final: bool },
+    /// A preview running ahead; `before` previews the phrase before it.
+    Early { before: &'a str },
+}
+
 /// Adds the Malayalam verse being read out, if any, to the references
 /// found. It goes to the screen like a spoken reference: across all live
 /// tests this matching never picked a wrong verse.
 fn with_verse_read_out(
     app: &AppHandle,
     transcript: &str,
-    is_final: bool,
+    look: Look<'_>,
     refs: Vec<rhema_detection::Detection>,
 ) -> Vec<rhema_detection::Detection> {
     if !transcript.chars().any(|c| ('\u{0D00}'..='\u{0D7F}').contains(&c)) {
@@ -931,7 +1032,10 @@ fn with_verse_read_out(
         return refs;
     };
     let now = std::time::Instant::now();
-    let found = ML_QUOTES.lock().ok().and_then(|mut q| q.hear(index, transcript, is_final, now));
+    let found = ML_QUOTES.lock().ok().and_then(|mut q| match look {
+        Look::Main { is_final } => q.hear(index, transcript, is_final, now),
+        Look::Early { before } => q.hear_early(index, before, transcript, now),
+    });
     let Some(m) = found else {
         // Already shown from its wording; a late misreading of its
         // reference must not replace it.
@@ -956,6 +1060,7 @@ fn with_verse_read_out(
     if !refs.is_empty() && !refs.iter().any(|r| r.verse_ref.verse_start == m.verse) {
         return refs;
     }
+    let is_final = matches!(look, Look::Main { is_final: true });
     log::info!(
         "[ML-QUOTE] read out: book {} {}:{} (said {:.2}, verse {:.2}) final={is_final}",
         m.book,
@@ -964,6 +1069,10 @@ fn with_verse_read_out(
         m.spoken_share,
         m.verse_share
     );
+    if matches!(look, Look::Early { .. }) {
+        let mut apart = rhema_detection::DirectDetector::new();
+        return vec![apart.note_read_out(m.book, m.chapter, m.verse, transcript, 0.88)];
+    }
     let detector_state: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
     let Ok(mut detector) = detector_state.lock() else {
         return refs;
