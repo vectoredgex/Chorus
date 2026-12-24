@@ -514,6 +514,8 @@ pub struct DirectDetector {
     /// ("സങ്കീർത്തനം" … "ഇരുപത്തിമൂന്ന്" … "ഒന്നാം വാക്യം"), with when its
     /// utterance ended. The next utterance is read joined onto it.
     ml_carry: Option<(String, Instant)>,
+    /// Malayalam: the last text named a verse that does not exist.
+    ml_impossible: bool,
     /// Malayalam: when a phrase ended by naming a book that could not be
     /// made out. The last book must not be filled in for it.
     unheard_book: Option<Instant>,
@@ -568,7 +570,9 @@ const BOOKLESS_MARGIN: f64 = 0.3;
 const BOOKLESS_MIN_SIZE: usize = 15;
 
 /// A pause longer than this ends a Malayalam reference for good.
-const ML_JOIN_GAP: std::time::Duration = std::time::Duration::from_secs(6);
+/// Counted from one finished text to the next, so it includes the time the
+/// next piece takes to say and to write (up to 5 s in the live tests).
+const ML_JOIN_GAP: std::time::Duration = std::time::Duration::from_secs(8);
 
 
 impl DirectDetector {
@@ -588,6 +592,7 @@ impl DirectDetector {
             incomplete_snapshot: None,
             last_rejected_at: None,
             ml_carry: None,
+            ml_impossible: false,
             unheard_book: None,
             bookless_request: None,
             bookless: None,
@@ -797,6 +802,11 @@ impl DirectDetector {
     /// utterance always counts as new, even when it repeats the last one
     /// word for word ("Next verse." ... "Next verse.").
     pub fn detect_utterance(&mut self, text: &str, is_final: bool) -> Vec<Detection> {
+        // "കൊരിന്ത്യർ രണ്ടിന്റെ മൂന്ന്" may go on as 2 Corinthians 3: a preview
+        // that stops there would flash a wrong verse, so wait for more.
+        if !is_final && chorus_refparse::malayalam::number_still_open(text) {
+            return Vec::new();
+        }
         // A final can be dropped when the detection queue is full; sharing
         // no word at all with the last text means a new utterance anyway.
         let same_utterance = self.utterance_open
@@ -829,7 +839,10 @@ impl DirectDetector {
         if is_final {
             if !out.is_empty() {
                 self.unheard_book = None;
-            } else if unheard && chorus_refparse::malayalam::bookless_reference(text).is_some() {
+            } else if unheard
+                && (chorus_refparse::malayalam::bookless_reference(text).is_some()
+                    || chorus_refparse::malayalam::names_chapter(text))
+            {
                 // The speaker is now in a book we did not hear: "next verse"
                 // must not go on from the old one.
                 self.chorus.set_last(None);
@@ -852,6 +865,7 @@ impl DirectDetector {
             // for its book is not carried: its verse wording decides it.
             self.ml_carry = if out.is_empty()
                 && !bookless_started
+                && !self.ml_impossible
                 && !chorus_refparse::malayalam::asks_for_next_verse(text)
                 && chorus_refparse::malayalam::has_reference_words(text) {
                 chorus_refparse::malayalam::carry_tail(&joined).map(|tail| (tail, Instant::now()))
@@ -863,6 +877,7 @@ impl DirectDetector {
     }
 
     fn detect_inner(&mut self, text: &str, same_utterance: bool) -> Vec<Detection> {
+        self.ml_impossible = false;
         // What an earlier partial of this utterance found. If this rewrite of
         // the utterance finds nothing ("Till next shows." -> "Tell next."),
         // that earlier result still stands.
@@ -883,7 +898,12 @@ impl DirectDetector {
         }
 
         let chorus_hits = self.chorus_hits(text);
-        let out = if chorus_hits.is_empty() && chorus_refparse::names_unheard_book(text) {
+        let out = if chorus_hits.is_empty() && self.ml_impossible {
+            // Isaiah 4:9: chapter 4 has six verses. Show nothing rather than
+            // read its numbers against the chapter on screen.
+            self.incomplete = None;
+            Vec::new()
+        } else if chorus_hits.is_empty() && chorus_refparse::names_unheard_book(text) {
             // "the book of <misheard> chapter 4 verse 3": wait for a clear
             // repeat rather than fill in the last book (live test: Luke 4:3
             // shown for Ezekiel 4:3).
@@ -937,9 +957,17 @@ impl DirectDetector {
                 })
         };
         let mut settled = Vec::new();
-        let hits = self
-            .chorus
-            .detect(text)
+        let found = self.chorus.detect(text);
+        self.ml_impossible = chorus_refparse::malayalam::has_malayalam(text)
+            && found.iter().any(|d| {
+                let r = d.reference;
+                let (book, chapter) = (i32::from(r.book), i32::from(r.chapter));
+                r.verse_start.is_some_and(|v| {
+                    !is_valid_reference(book, chapter)
+                        || !versification::is_valid_verse(book, chapter, i32::from(v))
+                })
+            });
+        let hits = found
             .into_iter()
             .filter(|d| d.confidence >= Confidence::Medium)
             .filter(|d| {
@@ -3102,6 +3130,62 @@ mod tests {
 
     /// Live test 2026-12-23: "Ezekiel" was not understood and its chapter
     /// and verse were shown as Job, the book before it.
+    #[test]
+    fn malayalam_live_session_eight() {
+        // Live test 2026-12-23 at night, as the accurate engine wrote it.
+        let shown = ml_session(&[
+            "രാമകീർത്തനം", "ഒന്ന് നാല്", "വാക്യങ്ങൾ",
+            "ഇഷ്യാവ് പ്രവചനം അഞ്ചിൻ്റെ ഒന്ന്",
+            "ഐസായ ഒന്നിന്റെ അഞ്ചാം വാക്യം",
+            // Isaiah 4 has six verses: 4:9 must not turn into 1:9.
+            "ഇഷായ", "നാലിൻ്റെ ഒൻപത്", "വാക്യം",
+            "ഐഷയ", "രണ്ടിന്റെ പതിനൊന്ന് വാക്യം",
+            "കൊറിന്ത്യ ലേഖനം ഒന്നിൻ്റെ നാലിൻ്റെ ഒന്ന്",
+            "കൊറിന്ത്യ രണ്ട് മൂന്നാം അദ്ധ്യായം ഒന്നാം വാക്യം",
+            "ഒറിന്ത്യർ ലേഖനം രണ്ടിൻ്റെ", "മൂന്നാം അദ്ധ്യായം", "ആറാം വാക്യം",
+            "ഫോറിന്ത്യ ലേഖനം ഒന്ന്", "അഞ്ചാം അദ്ധ്യായം", "ഒന്ന് വാക്യം",
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "19 1:4", "23 5:1", "23 1:5", "23 2:11", "46 4:1",
+                "47 3:1", "47 3:6", "46 5:1",
+            ]
+        );
+    }
+
+    #[test]
+    fn malayalam_old_chapter_is_not_used_for_a_new_one() {
+        let mut d = DirectDetector::new();
+        assert_eq!(d.detect_utterance("യെശയ്യാവ് ഒന്നാം അദ്ധ്യായം അഞ്ചാം വാക്യം", true).len(), 1);
+        // A chapter that does not have this verse, with or without the book.
+        assert!(d.detect_utterance("യെശയ്യാവ് നാലിന്റെ ഒൻപത് വാക്യം", true).is_empty());
+        assert!(d.detect_utterance("നാലിന്റെ ഒൻപത് വാക്യം", true).is_empty());
+        // The chapter on its own, then its verse after a long pause.
+        assert!(d.detect_utterance("ആറാം അദ്ധ്യായം", true).is_empty());
+        d.ml_carry = None;
+        let found = d.detect_utterance("മൂന്നാം വാക്യം", true);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].verse_ref.chapter, found[0].verse_ref.verse_start), (6, 3));
+    }
+
+    #[test]
+    fn malayalam_leftover_verse_word_adds_nothing() {
+        // "വാക്യം" left over from one reference, then a new book: only the
+        // new one, not also "verse 1" of the old chapter.
+        let shown = ml_session(&["റോമർ എട്ടിന്റെ മൂന്ന്", "വാക്യം", "ഒന്ന് കൊരിന്ത്യർ നാലിൻ്റെ ഒന്നാം വാക്യം"]);
+        assert_eq!(shown, ["45 8:3", "46 4:1"]);
+    }
+
+    #[test]
+    fn malayalam_preview_waits_for_the_number_after_the_name() {
+        let mut d = DirectDetector::new();
+        assert!(d.detect_utterance("കൊരിന്ത്യർ രണ്ടിന്റെ മൂന്ന്", false).is_empty());
+        let found = d.detect_utterance("കൊരിന്ത്യർ രണ്ടിന്റെ മൂന്നാം അദ്ധ്യായം ആറാം വാക്യം", true);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].verse_ref.book_number, found[0].verse_ref.chapter), (47, 3));
+    }
+
     #[test]
     fn malayalam_unheard_book_never_borrows_the_last_one() {
         let job = "ഇയ്യോബ് അഞ്ചാം അധ്യായം ഒന്നാം വാക്യം";

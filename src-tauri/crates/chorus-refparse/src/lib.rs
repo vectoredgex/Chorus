@@ -12,6 +12,7 @@
 
 pub mod books;
 pub mod malayalam;
+mod ml_sound;
 pub mod numbers;
 
 use books::{Book, Target, ALIASES, WEAK_ALIASES};
@@ -523,7 +524,8 @@ impl Detector {
     pub fn detect(&mut self, text: &str) -> Vec<Detection> {
         // Malayalam is rewritten into the English word order first:
         // "യോഹന്നാൻ മൂന്നാം അദ്ധ്യായം" -> "john chapter 3".
-        let t = if malayalam::has_malayalam(text) {
+        let ml = malayalam::has_malayalam(text);
+        let t = if ml {
             let (english, lost_reference) = malayalam::rewrite(text);
             if lost_reference {
                 // A book we could not make out: what follows is about it,
@@ -560,7 +562,12 @@ impl Detector {
                 });
             match found {
                 Some((d, end)) => {
-                    if d.confidence >= Confidence::Medium {
+                    // "നാലാം അദ്ധ്യായം" on its own: a verse named later is in
+                    // this chapter, not in the one on screen.
+                    let new_chapter = ml
+                        && d.source == Source::Context
+                        && self.last.is_some_and(|l| l.chapter != d.reference.chapter);
+                    if d.confidence >= Confidence::Medium || new_chapter {
                         self.last = Some(d.reference);
                     }
                     out.push(d);
