@@ -821,7 +821,11 @@ impl DirectDetector {
         let fresh = self
             .ml_carry
             .as_ref()
-            .filter(|(_, at)| at.elapsed() <= ML_JOIN_GAP && !chorus_refparse::malayalam::asks_for_next_verse(text))
+            .filter(|(start, at)| {
+                at.elapsed() <= ML_JOIN_GAP
+                    && !chorus_refparse::malayalam::asks_for_next_verse(text)
+                    && !chorus_refparse::malayalam::stands_alone(start, text)
+            })
             .map(|(t, _)| t.clone());
         let joined = match &fresh {
             Some(start) => chorus_refparse::malayalam::join_pieces(start, text),
@@ -3225,5 +3229,41 @@ mod tests {
             ]),
             ["46 2:3", "46 2:4"]
         );
+    }
+
+    /// Live test 2026-12-25: a date is no book, and a misheard Joshua is.
+    #[test]
+    fn malayalam_live_test_1225() {
+        assert_eq!(ml_session(&["ഫെബ്രുവരി അഞ്ച്", "ഒന്ന്"]), Vec::<String>::new());
+        assert_eq!(ml_session(&["ഓശോയുടെ പുസ്തകം പതിനഞ്ചിൻ്റെ", "അഞ്ച്"]), ["6 15:5"]);
+        assert_eq!(
+            ml_session(&["എറേമിയാ എന്ന പുസ്തകം", "പതിമൂന്നാം അദ്ധ്യായം പന്ത്രണ്ടാം വാക്യം"]),
+            ["24 13:12"]
+        );
+        assert_eq!(
+            ml_session(&["കൊറിന്ത്യർക്ക് രണ്ടാമെഴുതിയ ലേഖനത്തിൽ അഞ്ചാം അധ്യായം", "പതിനഞ്ചാം വാക്യം"]),
+            ["47 5:15"]
+        );
+    }
+
+    /// In a sermon, numbers and names in the chatter before a reference must
+    /// not get mixed into it, and must not be read as one.
+    #[test]
+    fn malayalam_references_inside_a_sermon() {
+        assert_eq!(
+            ml_session(&[
+                "യാക്കോബിനോടും യോഹന്നാനോടും നീരസപ്പെട്ടുതുടങ്ങി",
+                "ഒന്ന് രണ്ട് മൂന്ന് എന്ന് എണ്ണി പറയാൻ കഴിയില്ല",
+                "രണ്ടാം യോഹന്നാൻ ഒന്നാം അദ്ധ്യായം ഏഴാം വാക്യം വായിക്കാം",
+            ]),
+            ["63 1:7"]
+        );
+        assert_eq!(
+            ml_session(&["സ്നേഹം ആറ് പന്ത്രണ്ട് പാട്ടുകൾ മൂന്നാം യോഹന്നാൻ ഒന്നിന്റെ രണ്ടാം വാക്യം"]),
+            ["64 1:2"]
+        );
+        assert_eq!(ml_session(&["യാക്കോബ് രണ്ടിന്റെ പതിമൂന്ന്", "നാലു ഭാര്യ", "നാലു ഭാഗത്തും"]), ["59 2:13"]);
+        // The book number just before a pause still counts.
+        assert_eq!(ml_session(&["ഒന്നാം", "യോഹന്നാൻ മൂന്നാം അദ്ധ്യായം പതിനാറാം വാക്യം"]), ["62 3:16"]);
     }
 }
