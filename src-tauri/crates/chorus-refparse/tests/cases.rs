@@ -20,6 +20,27 @@ fn malayalam_phrases() {
     run(include_str!("cases_ml.txt"));
 }
 
+/// Every book of the Bible, each said in 15 of about 30 ways, with the numbers
+/// written in one word or in several.
+#[test]
+fn malayalam_every_book_every_way() {
+    let failures: Vec<String> = include_str!("cases_ml_ways.txt")
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|line| {
+            let (input, expected) = line.split_once(" => ").expect("missing =>");
+            let found = Detector::new().detect(input);
+            let ok = matches!(found.as_slice(), [d] if d.confidence >= Confidence::Medium && {
+                let said = d.reference.to_string();
+                said == expected || said.strip_prefix(expected).is_some_and(|end| end.starts_with('-'))
+            });
+            let got: Vec<String> = found.iter().map(|d| d.reference.to_string()).collect();
+            (!ok).then(|| format!("{input}\n    expected: {expected}\n    got:      {}", got.join(" | ")))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 fn run(data: &str) {
     let mut det = Detector::new();
     let mut failures = Vec::new();
