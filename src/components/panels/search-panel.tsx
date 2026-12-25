@@ -6,6 +6,7 @@ import {
   getAutocompleteSuggestion,
   getTabNavigationResult,
   parseTypedReference,
+  suggestionTail,
 } from "@/lib/quick-search"
 import {
   Select,
@@ -34,6 +35,7 @@ import { presentVerse } from "@/hooks/use-broadcast"
 import { useBibleStore, useQueueStore } from "@/stores"
 import type { Book, Verse, SemanticSearchResult } from "@/types"
 import { Input } from "@/components/ui/input"
+import { listTranslationId } from "@/lib/bilingual"
 import { searchContextWithFuse } from "@/lib/context-search"
 import { mark } from "@/lib/latency-marks"
 
@@ -140,12 +142,18 @@ export function SearchPanel() {
     )
   }, [queueItems])
 
+  const listId = listTranslationId(translations, activeTranslationId)
+  const listName =
+    listId === activeTranslationId
+      ? null
+      : translations.find((t) => t.id === listId)?.abbreviation
+
   const selectedBookNumber = selectedBook?.book_number
 
   // Load initial data and default to Genesis 1:1
   useEffect(() => {
-    bibleActions.loadTranslations().catch(console.error)
-    bibleActions.loadBooks().then(() => {
+    // Translations first: they decide which Bible the books come from.
+    bibleActions.loadTranslations().catch(console.error).then(() => bibleActions.loadBooks()).then(() => {
       useBibleStore.getState().setPendingNavigation({
         bookNumber: 1,
         chapter: 1,
@@ -154,12 +162,17 @@ export function SearchPanel() {
     }).catch(console.error)
   }, [])
 
+  // Bibles don't all spell the book names the same way.
+  useEffect(() => {
+    if (translations.length > 0) bibleActions.loadBooks(listId).catch(console.error)
+  }, [listId, translations.length])
+
   // Load chapter when book + chapter are set
   useEffect(() => {
     if (selectedBookNumber && chapter >= 1) {
       bibleActions.loadChapter(selectedBookNumber, chapter).catch(console.error)
     }
-  }, [selectedBookNumber, chapter, activeTranslationId])
+  }, [selectedBookNumber, chapter, listId])
 
   // The highlight follows the store, not component state, so a remote command
   // or a keyboard shortcut moves it just as a click does. Matching on
@@ -270,7 +283,12 @@ export function SearchPanel() {
           if (present) void presentVerse(target)
           useBibleStore.getState().requestVerseReveal("center")
         }
-        panelRef.current?.focus()
+        // Focus the panel for the arrow keys, but never pull it away from a
+        // search being typed: the letters typed next would be lost.
+        const typing = document.activeElement
+        if (!(typing instanceof HTMLInputElement && typing.value)) {
+          panelRef.current?.focus()
+        }
       }).catch(console.error).finally(() => {
         // Only the newest load may clear the pending target; a stale one would
         // wipe the cursor the next step is chaining off.
@@ -360,7 +378,7 @@ export function SearchPanel() {
 
     // Primary: hybrid search backend (combines vector + FTS5 BM25)
     const hybridResults = await invoke<SemanticSearchResult[]>(
-      "semantic_search", { query, limit: 15 }
+      "semantic_search", { query, limit: 15, translationId }
     ).catch(() => null)
 
     if (isStale()) return
@@ -380,23 +398,22 @@ export function SearchPanel() {
     setContextQuery(query)
     if (contextDebounceRef.current) clearTimeout(contextDebounceRef.current)
     if (query.length >= 5) {
-      const translationId = useBibleStore.getState().activeTranslationId
       contextDebounceRef.current = setTimeout(() => {
-        runContextSearch(query, translationId).catch(console.error)
+        runContextSearch(query, listId).catch(console.error)
       }, 280)
     } else {
       contextSearchRequestIdRef.current += 1
       useBibleStore.getState().setSemanticResults([])
     }
-  }, [runContextSearch])
+  }, [listId, runContextSearch])
 
   useEffect(() => {
     if (activeTab !== "context" || contextQuery.length < 5) return
     if (contextDebounceRef.current) clearTimeout(contextDebounceRef.current)
     contextDebounceRef.current = setTimeout(() => {
-      runContextSearch(contextQuery, activeTranslationId).catch(console.error)
+      runContextSearch(contextQuery, listId).catch(console.error)
     }, 120)
-  }, [activeTranslationId, activeTab, contextQuery, runContextSearch])
+  }, [listId, activeTab, contextQuery, runContextSearch])
 
   useEffect(() => {
     return () => {
@@ -421,19 +438,11 @@ export function SearchPanel() {
         chapter: result.chapter,
         verse: result.verse
       })
-
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (quickInputRef.current && document.activeElement !== quickInputRef.current) {
-            quickInputRef.current.focus()
-          }
-        })
-      })
     }
 
     if ((result.stage === "chapter" || result.stage === "verse") && result.matchedBook && result.chapter) {
       invoke<Verse[]>("get_chapter", {
-        translationId: activeTranslationId,
+        translationId: listId,
         bookNumber: result.matchedBook.book_number,
         chapter: result.chapter
       }).then(verses => {
@@ -441,7 +450,7 @@ export function SearchPanel() {
         setShowQuickVerses(true)
       }).catch(console.error)
     }
-  }, [autocompleteResult, activeTranslationId])
+  }, [autocompleteResult, listId])
 
   // Derive dropdown visibility: only show when autocomplete stage is chapter/verse
   const shouldShowVerseDropdown = showQuickVerses
@@ -545,7 +554,7 @@ export function SearchPanel() {
                 <div className="absolute inset-0 flex items-center px-3 pointer-events-none z-10">
                   <span className="text-xs font-normal">
                     <span className="text-foreground">{quickInput}</span>
-                    <span className="text-gray-500 dark:text-gray-400">{quickSuggestion.slice(quickInput.length)}</span>
+                    <span className="text-gray-500 dark:text-gray-400">{suggestionTail(quickInput, quickSuggestion)}</span>
                   </span>
                 </div>
               )}
@@ -557,7 +566,7 @@ export function SearchPanel() {
                 value={quickInput}
                 onChange={(e) => setQuickInput(e.target.value)}
                 onKeyDown={handleQuickKeyDown}
-                placeholder="Type: J → John 3:16"
+                placeholder="Type: john 3 16 or 1 cor 3 2"
                 className={cn(
                   "h-7 text-xs relative bg-background",
                   quickSuggestion && quickSuggestion !== quickInput ? "text-transparent" : ""
@@ -656,7 +665,14 @@ export function SearchPanel() {
           <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2 min-h-9">
             {selectedBook ?
               <h3 className="text-sm font-semibold text-foreground">
-                {selectedBook.name} {chapter}
+                {books.find((b) => b.book_number === selectedBook.book_number)?.name ??
+                  selectedBook.name}{" "}
+                {chapter}
+                {listName ? (
+                  <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                    {listName}
+                  </span>
+                ) : null}
               </h3> : null}
             {selectedBook ? <div className="flex items-center gap-1">
               <Button
@@ -787,7 +803,7 @@ export function SearchPanel() {
                 onClick={() => {
                   const verse: Verse = {
                     id: 0,
-                    translation_id: activeTranslationId,
+                    translation_id: listId,
                     book_number: result.book_number,
                     book_name: result.book_name,
                     book_abbreviation: "",
@@ -846,7 +862,7 @@ export function SearchPanel() {
                               id: crypto.randomUUID(),
                               verse: {
                                 id: 0,
-                                translation_id: activeTranslationId,
+                                translation_id: listId,
                                 book_number: result.book_number,
                                 book_name: result.book_name,
                                 book_abbreviation: "",

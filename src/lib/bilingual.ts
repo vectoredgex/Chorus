@@ -48,6 +48,18 @@ export function topTranslation<T extends TranslationLike>(
   return defaultEnglish(translations) ?? active
 }
 
+/**
+ * The Bible the search panel lists and searches: always English, since that is
+ * how the operator types, also while the Malayalam Bible is the picked one.
+ */
+export function listTranslationId(
+  translations: TranslationLike[],
+  activeId: number
+): number {
+  const active = translations.find((t) => t.id === activeId)
+  return (isMalayalam(active) && defaultEnglish(translations)?.id) || activeId
+}
+
 /** Build what the screen draws: English verse, then the Malayalam verse on a new line. */
 export function buildVerseRenderData(
   verse: Verse,

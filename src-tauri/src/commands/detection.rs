@@ -163,6 +163,7 @@ pub fn semantic_search(
     pipeline_state: State<'_, Mutex<DetectionPipeline>>,
     query: String,
     limit: Option<usize>,
+    translation_id: Option<i64>,
 ) -> Result<Vec<SemanticSearchResult>, String> {
     // ONNX inference pages the whole quantized model into memory — log every
     // invocation so RSS spikes and CPU stalls can be correlated with a caller.
@@ -217,8 +218,8 @@ pub fn semantic_search(
         })
         .collect();
 
-    // Rank with verbatim-first fusion, then resolve each hit to the active
-    // translation's text.
+    // Rank with verbatim-first fusion, then resolve each hit to the text of the
+    // asked-for translation, or the active one.
     #[expect(clippy::cast_precision_loss, reason = "rank is small")]
     let results: Vec<SemanticSearchResult> = fuse_rrf(&vector_hits, &fts_candidates, k)
         .into_iter()
@@ -227,7 +228,7 @@ pub fn semantic_search(
             let db = app_state.bible_db.as_ref()?;
             let v = db
                 .get_verse(
-                    app_state.active_translation_id,
+                    translation_id.unwrap_or(app_state.active_translation_id),
                     hit.key.book_number,
                     hit.key.chapter,
                     hit.key.verse,

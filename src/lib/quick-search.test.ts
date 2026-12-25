@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
-  numberToRoman,
-  normalizeInput,
   findMatchingBook,
   getAutocompleteSuggestion,
   getTabNavigationResult,
   parseTypedReference,
+  suggestionTail,
   type Book,
 } from "./quick-search"
 
@@ -20,52 +19,6 @@ const mockBooks: Book[] = [
   { id: 19, translation_id: 1, book_number: 19, name: "Psalms", abbreviation: "Ps", testament: "OT" },
   { id: 46, translation_id: 1, book_number: 46, name: "I Corinthians", abbreviation: "1Cor", testament: "NT" },
 ]
-
-describe("numberToRoman", () => {
-  it("converts 1 to I", () => {
-    expect(numberToRoman(1)).toBe("I")
-  })
-
-  it("converts 2 to II", () => {
-    expect(numberToRoman(2)).toBe("II")
-  })
-
-  it("converts 3 to III", () => {
-    expect(numberToRoman(3)).toBe("III")
-  })
-
-  it("returns string for numbers > 3", () => {
-    expect(numberToRoman(4)).toBe("4")
-    expect(numberToRoman(10)).toBe("10")
-  })
-})
-
-describe("normalizeInput", () => {
-  it("converts '1 j' to 'I j'", () => {
-    expect(normalizeInput("1 j")).toBe("I j")
-  })
-
-  it("converts '2 c' to 'II c'", () => {
-    expect(normalizeInput("2 c")).toBe("II c")
-  })
-
-  it("converts '3 john' to 'III john'", () => {
-    expect(normalizeInput("3 john")).toBe("III john")
-  })
-
-  it("leaves non-numbered input unchanged", () => {
-    expect(normalizeInput("john")).toBe("john")
-    expect(normalizeInput("genesis")).toBe("genesis")
-  })
-
-  it("converts '1' alone to 'I'", () => {
-    expect(normalizeInput("1")).toBe("I")
-  })
-
-  it("trims whitespace", () => {
-    expect(normalizeInput("  john  ")).toBe("john")
-  })
-})
 
 describe("findMatchingBook", () => {
   it("finds book by full name (case insensitive)", () => {
@@ -247,6 +200,10 @@ describe("getTabNavigationResult", () => {
     expect(result).toBe("John 3:")
   })
 
+  it("advances from '1 cor 3' to '1 cor 3:'", () => {
+    expect(getTabNavigationResult("1 cor 3", "1 cor 3:1")).toBe("1 cor 3:")
+  })
+
   // Test 4: Typing "1 j" with suggestion "I John 1:1" -> "I John "
   it("advances from '1 j' to 'I John ' when suggestion is 'I John 1:1'", () => {
     const result = getTabNavigationResult("1 j", "I John 1:1")
@@ -344,5 +301,109 @@ describe("parseTypedReference", () => {
   it("rejects zero chapter or verse", () => {
     expect(parseTypedReference("John 0:16", mockBooks)).toBeNull()
     expect(parseTypedReference("John 3:0", mockBooks)).toBeNull()
+  })
+})
+
+// How the two Bibles name the numbered books: KJV "I Samuel", NIV "1 Samuel".
+const NAMES =
+  "Genesis,Exodus,Leviticus,Numbers,Deuteronomy,Joshua,Judges,Ruth,1 Samuel,2 Samuel,1 Kings,2 Kings,1 Chronicles,2 Chronicles,Ezra,Nehemiah,Esther,Job,Psalms,Proverbs,Ecclesiastes,Song of Solomon,Isaiah,Jeremiah,Lamentations,Ezekiel,Daniel,Hosea,Joel,Amos,Obadiah,Jonah,Micah,Nahum,Habakkuk,Zephaniah,Haggai,Zechariah,Malachi,Matthew,Mark,Luke,John,Acts,Romans,1 Corinthians,2 Corinthians,Galatians,Ephesians,Philippians,Colossians,1 Thessalonians,2 Thessalonians,1 Timothy,2 Timothy,Titus,Philemon,Hebrews,James,1 Peter,2 Peter,1 John,2 John,3 John,Jude,Revelation".split(",")
+const ABBREVIATIONS =
+  "Gen,Exod,Lev,Num,Deut,Josh,Judg,Ruth,1Sam,2Sam,1Kgs,2Kgs,1Chr,2Chr,Ezra,Neh,Esth,Job,Ps,Prov,Eccl,Song,Isa,Jer,Lam,Ezek,Dan,Hos,Joel,Amos,Obad,Jonah,Mic,Nah,Hab,Zeph,Hag,Zech,Mal,Matt,Mark,Luke,John,Acts,Rom,1Cor,2Cor,Gal,Eph,Phil,Col,1Thess,2Thess,1Tim,2Tim,Titus,Phlm,Heb,Jas,1Pet,2Pet,1John,2John,3John,Jude,Rev".split(",")
+const niv: Book[] = NAMES.map((name, i) => ({
+  id: i + 1,
+  translation_id: 1,
+  book_number: i + 1,
+  name,
+  abbreviation: ABBREVIATIONS[i],
+  testament: i < 39 ? "OT" : "NT",
+}))
+const kjv = niv.map((b) => ({
+  ...b,
+  name: b.name.replace(/^[123]/, (n) => "I".repeat(Number(n))),
+}))
+
+describe.each([
+  ["NIV", niv],
+  ["KJV", kjv],
+])("short searches in the %s", (_, books) => {
+  const find = (input: string) => {
+    const r = getAutocompleteSuggestion(input, books)
+    return r.stage === "complete"
+      ? `${NAMES[r.matchedBook!.book_number - 1]} ${r.chapter}:${r.verse}`
+      : r.stage
+  }
+
+  it("finds every book by full name, short name and Roman number", () => {
+    for (const [i, name] of NAMES.entries()) {
+      const roman = name.replace(/^[123]/, (n) => "I".repeat(Number(n)))
+      for (const typed of [name, name.toLowerCase(), roman, ABBREVIATIONS[i], `${ABBREVIATIONS[i]}.`]) {
+        for (const rest of [" 3 2", " 3:2", " 3.2", " 3 : 2", "3:2", " chapter 3 verse 2"]) {
+          expect(find(typed + rest), typed + rest).toBe(`${name} 3:2`)
+          expect(parseTypedReference(typed + rest, books)?.book.book_number, typed + rest).toBe(i + 1)
+        }
+      }
+    }
+  })
+
+  it.each([
+    ["1 cor 3 2", "1 Corinthians 3:2"],
+    ["1cor 3 2", "1 Corinthians 3:2"],
+    ["1 co 13 4", "1 Corinthians 13:4"],
+    ["2 cor 5 17", "2 Corinthians 5:17"],
+    ["first cor 3 2", "1 Corinthians 3:2"],
+    ["1st cor 3 2", "1 Corinthians 3:2"],
+    ["jn 3 16", "John 3:16"],
+    ["1 jn 1 9", "1 John 1:9"],
+    ["j 3 16", "John 3:16"],
+    ["mt 5 3", "Matthew 5:3"],
+    ["mk 1 1", "Mark 1:1"],
+    ["lk 6 46", "Luke 6:46"],
+    ["ps 23 1", "Psalms 23:1"],
+    ["psalm 119 105", "Psalms 119:105"],
+    ["prv 3 5", "Proverbs 3:5"],
+    ["is 53 5", "Isaiah 53:5"],
+    ["jer 29 11", "Jeremiah 29:11"],
+    ["ezk 37 1", "Ezekiel 37:1"],
+    ["phil 4 13", "Philippians 4:13"],
+    ["php 4 13", "Philippians 4:13"],
+    ["phm 1 6", "Philemon 1:6"],
+    ["1 th 5 17", "1 Thessalonians 5:17"],
+    ["2 tim 3 16", "2 Timothy 3:16"],
+    ["1 pt 5 7", "1 Peter 5:7"],
+    ["heb 11 1", "Hebrews 11:1"],
+    ["jas 1 5", "James 1:5"],
+    ["jude 1 3", "Jude 1:3"],
+    ["jdg 6 12", "Judges 6:12"],
+    ["rev 22 20", "Revelation 22:20"],
+    ["song of songs 2 1", "Song of Solomon 2:1"],
+    ["1 ch 16 34", "1 Chronicles 16:34"],
+    ["mtthw 5 3", "Matthew 5:3"],
+    ["john 3:16-18", "John 3:16"],
+  ])("%s", (input, expected) => {
+    expect(find(input)).toBe(expected)
+  })
+
+  it("follows the typing of '1 cor 3 21' one key at a time", () => {
+    const stages = [..."1 cor 3 21"].map((_, i, all) =>
+      getAutocompleteSuggestion(all.slice(0, i + 1).join(""), books).stage
+    )
+    expect(stages).toEqual([
+      "book", "book", "book", "book", "book", "book", "chapter", "chapter", "complete", "complete",
+    ])
+  })
+
+  it("doesn't take ordinary search words for a reference", () => {
+    for (const text of ["love never 3 16", "the 12 disciples", "40 days and 40 nights", "men 3 16"]) {
+      expect(parseTypedReference(text, books), text).toBeNull()
+    }
+  })
+})
+
+describe("suggestionTail", () => {
+  it("continues what is typed, or says what it stands for", () => {
+    expect(suggestionTail("1 cor", "1 Corinthians 1:1")).toBe("inthians 1:1")
+    expect(suggestionTail("jn", "John 1:1")).toBe(" → John 1:1")
+    expect(suggestionTail("1 cor 3 ", "1 cor 3 1")).toBe("1")
+    expect(suggestionTail("John 3:16", "")).toBe("")
   })
 })

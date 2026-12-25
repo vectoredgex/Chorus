@@ -20,43 +20,140 @@ export interface AutocompleteResult {
   stage: "book" | "chapter" | "verse" | "complete" | "none"
 }
 
+const NUMBERED_BOOK =
+  /^(?:([1-3])(?:st|nd|rd)?|(i{1,3})(?=\s)|(first|second|third)(?=\s))\s*(?=[a-z])/
+
 /**
- * Convert number to Roman numeral for numbered books
+ * One spelling for every way a book name is written: "I Corinthians",
+ * "1 Corinthians" and "1Cor." become "1corinthians" and "1cor". Bibles differ
+ * in how they number books (KJV "I", NIV "1").
  */
-export function numberToRoman(num: number): string {
-  if (num === 1) return "I"
-  if (num === 2) return "II"
-  if (num === 3) return "III"
-  return String(num)
+function bookKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(NUMBERED_BOOK, (_, digit, roman, word) =>
+      String(digit ?? roman?.length ?? ["first", "second", "third"].indexOf(word) + 1)
+    )
+    .replace(/[^a-z0-9]/g, "")
 }
 
-/**
- * Normalize input: convert leading numbers to Roman numerals for matching
- * Examples: "1 S" -> "I S", "2 C" -> "II C", "3 J" -> "III J"
- */
-export function normalizeInput(input: string): string {
-  const trimmed = input.trim()
-  const leadingNumberMatch = trimmed.match(/^(\d+)\s*(.*)$/)
+/** Short forms that aren't the start of the book's name, by book number. */
+const SHORT_FORMS: Record<number, string> = {
+  1: "gn",
+  3: "lv",
+  4: "nm nb",
+  5: "dt",
+  6: "jsh",
+  7: "jdg jg",
+  8: "rt rth",
+  9: "1sm",
+  10: "2sm",
+  11: "1kgs",
+  12: "2kgs",
+  13: "1cr",
+  14: "2cr",
+  19: "pss psm pslm",
+  20: "prv",
+  21: "qoh",
+  22: "sos ss songofsongs songs canticles",
+  23: "is",
+  24: "jr",
+  25: "lm",
+  26: "ezk",
+  27: "dn",
+  29: "jl",
+  32: "jnh",
+  34: "nh",
+  36: "zp",
+  37: "hg",
+  38: "zc",
+  39: "ml",
+  40: "mt",
+  41: "mk mr",
+  42: "lk",
+  43: "j jo jn jhn",
+  45: "rm",
+  47: "2cr",
+  50: "ph php",
+  52: "1ts",
+  53: "2ts",
+  54: "1tm",
+  55: "2tm",
+  57: "phm phmn",
+  58: "hb",
+  59: "jm jms",
+  60: "1pt",
+  61: "2pt",
+  62: "1jn",
+  63: "2jn",
+  64: "3jn",
+  66: "rv revelations",
+}
 
-  if (leadingNumberMatch) {
-    const num = parseInt(leadingNumberMatch[1])
-    const rest = leadingNumberMatch[2]
-    return numberToRoman(num) + (rest ? " " + rest : "")
+/** Whether the letters of `short` appear in `long` in that order, first one first. */
+function isShortened(short: string, long: string): boolean {
+  // A numbered book needs its number and first letter to match.
+  const fixed = /^\d/.test(short) ? 2 : 1
+  if (short.length < fixed + 1 || short.slice(0, fixed) !== long.slice(0, fixed)) return false
+  let at = fixed
+  for (const letter of short.slice(fixed)) {
+    at = long.indexOf(letter, at) + 1
+    if (at === 0) return false
   }
-
-  return trimmed
+  return true
 }
 
 /**
- * Find matching book by name or abbreviation (case insensitive)
+ * Find the book for a full name, the start of one, or a short form: "1 cor",
+ * "I Corinthians", "jn", "phm". With `guess`, letters left out are fine too
+ * ("mtthw").
  */
-export function findMatchingBook(bookInput: string, books: Book[]): Book | undefined {
-  const normalized = bookInput.toLowerCase()
-  return books.find(
-    b =>
-      b.name.toLowerCase().startsWith(normalized) ||
-      b.abbreviation.toLowerCase().startsWith(normalized)
-  )
+export function findMatchingBook(
+  bookInput: string,
+  books: Book[],
+  { guess = true }: { guess?: boolean } = {}
+): Book | undefined {
+  const typed = bookKey(bookInput)
+  if (!typed) return undefined
+  const names = books.map((book) => ({ book, name: bookKey(book.name) }))
+  const match =
+    names.find(({ name }) => name === typed) ??
+    names.find(({ book }) => SHORT_FORMS[book.book_number]?.split(" ").includes(typed)) ??
+    names.find(
+      ({ book, name }) =>
+        name.startsWith(typed) || bookKey(book.abbreviation).startsWith(typed)
+    ) ??
+    (guess ? names.find(({ name }) => isShortened(typed, name)) : undefined)
+  return match?.book
+}
+
+interface ReferenceParts {
+  book: string
+  chapter?: number
+  /** Something that ends the chapter was typed: "John 3:", "John 3 ". */
+  separator?: string
+  verse?: number
+}
+
+/**
+ * Split "1 cor 3 2", "1cor3:2", "john chapter 3 verse 16" or "ps 23.1" into its
+ * parts. A range ("3:16-18") gives its first verse.
+ */
+function splitReference(input: string): ReferenceParts | null {
+  const match = input
+    .trimStart()
+    .match(
+      /^((?:[1-3]\s*(?:st|nd|rd)?\s*)?[a-z][a-z.\s]*?|[1-3])(?:[\s.]*(\d{1,3})(?:(\s*[:.,-]\s*|\s+(?:verse|vs?)\.?\s*|\s+)(?:(\d{1,3})(?:\s*-\s*\d*)?)?)?)?\s*$/i
+    )
+  if (!match) return null
+  const [, book, chapter, separator, verse] = match
+  return {
+    book: book.replace(/([a-z][.\s]+)(?:chapter|chap|ch)\.?\s*$/i, "$1"),
+    chapter: chapter === undefined ? undefined : parseInt(chapter),
+    separator,
+    verse: verse === undefined ? undefined : parseInt(verse),
+  }
 }
 
 /**
@@ -66,95 +163,41 @@ export function getAutocompleteSuggestion(
   input: string,
   books: Book[]
 ): AutocompleteResult {
-  const trimmed = input.trim()
+  const parts = splitReference(input)
+  const matchedBook = parts ? findMatchingBook(parts.book, books) : undefined
+  if (!parts || !matchedBook) return { suggestion: "", stage: "none" }
 
-  if (!trimmed) {
-    return { suggestion: "", stage: "none" }
-  }
-
-  const normalizedInput = normalizeInput(trimmed)
-
-  // Check if it's just a number (for numbered books like "1", "2", "3")
-  if (/^\d+$/.test(trimmed)) {
-    const matchingBook = books.find(b => b.name.startsWith(normalizedInput + " "))
-
-    if (matchingBook) {
-      const remainder = matchingBook.name.slice(normalizedInput.length)
-      return {
-        suggestion: normalizedInput + remainder + " 1:1",
-        matchedBook: matchingBook,
-        chapter: 1,
-        verse: 1,
-        stage: "book"
-      }
-    }
-  }
-
-  // Parse: "NumberedBook Chapter:Verse" or "BookName Chapter:Verse"
-  // Match patterns like: "I J", "I John", "John", "John 3", "John 3:16"
-  const match = normalizedInput.match(/^([IVX]+\s+[a-zA-Z]+|[IVX]+\s+[a-zA-Z\s]+|[a-zA-Z\s]+?)\s*(\d+)?:?(\d+)?$/)
-
-  if (!match) {
-    return { suggestion: "", stage: "none" }
-  }
-
-  const bookInput = match[1].trim()
-  const chapterNum = match[2]
-  const verseNum = match[3]
-
-  const matchingBook = findMatchingBook(bookInput, books)
-
-  if (!matchingBook) {
-    return { suggestion: "", stage: "none" }
-  }
-
-  // Stage 1: Autocomplete book name + suggest 1:1
-  if (!chapterNum) {
+  const { chapter, separator, verse } = parts
+  if (chapter === undefined) {
     return {
-      suggestion: matchingBook.name + " 1:1",
-      matchedBook: matchingBook,
+      suggestion: `${matchedBook.name} 1:1`,
+      matchedBook,
       chapter: 1,
       verse: 1,
-      stage: "book"
+      stage: "book",
     }
   }
-
-  const chapter = parseInt(chapterNum)
-
-  // Stage 2: Suggest colon after chapter
-  if (!verseNum && !trimmed.includes(':')) {
-    return {
-      suggestion: trimmed + ":1",
-      matchedBook: matchingBook,
-      chapter,
-      verse: 1,
-      stage: "chapter"
-    }
+  if (verse !== undefined) {
+    return { suggestion: "", matchedBook, chapter, verse, stage: "complete" }
   }
-
-  // Stage 3: Has colon but no verse number yet
-  if (!verseNum && trimmed.includes(':')) {
-    return {
-      suggestion: "",
-      matchedBook: matchingBook,
-      chapter,
-      stage: "verse"
-    }
+  if (separator?.trim()) {
+    return { suggestion: "", matchedBook, chapter, stage: "verse" }
   }
-
-  // Stage 4: Complete reference
-  if (verseNum) {
-    const verse = parseInt(verseNum)
-    return {
-      suggestion: "",
-      matchedBook: matchingBook,
-      chapter,
-      verse,
-      stage: "complete"
-    }
+  return {
+    suggestion: separator ? `${input}1` : `${input.trim()}:1`,
+    matchedBook,
+    chapter,
+    verse: 1,
+    stage: "chapter",
   }
+}
 
-  return { suggestion: "", stage: "none" }
+/** What to show in grey after the typed text: the rest of it, or what it stands for. */
+export function suggestionTail(input: string, suggestion: string): string {
+  if (!suggestion || suggestion === input) return ""
+  return suggestion.toLowerCase().startsWith(input.toLowerCase())
+    ? suggestion.slice(input.length)
+    : ` → ${suggestion}`
 }
 
 export interface TypedReference {
@@ -176,22 +219,12 @@ export function parseTypedReference(
   input: string,
   books: Book[]
 ): TypedReference | null {
-  const trimmed = input.trim()
-  if (!trimmed) return null
+  const { book: typed, chapter, verse } = splitReference(input) ?? {}
+  if (!typed || !chapter || !verse) return null
 
-  const normalized = normalizeInput(trimmed)
-  // Book words, then chapter and verse separated by ":", ".", or whitespace.
-  const match = normalized.match(
-    /^([IVX]+\s+[a-zA-Z.]+|[a-zA-Z][a-zA-Z.\s]*?)\s*(\d{1,3})\s*[:.\s]\s*(\d{1,3})$/
-  )
-  if (!match) return null
-
-  const book = findMatchingBook(match[1].trim().replace(/\.$/, ""), books)
+  // This runs on free text too, so only names and known short forms count.
+  const book = findMatchingBook(typed, books, { guess: false })
   if (!book) return null
-
-  const chapter = parseInt(match[2])
-  const verse = parseInt(match[3])
-  if (chapter < 1 || verse < 1) return null
 
   return { book, chapter, verse }
 }
@@ -211,7 +244,7 @@ export function getTabNavigationResult(
   const suggestionTrimmed = currentSuggestion.trim()
 
   // Extract the full book name from the suggestion
-  const bookNameMatch = suggestionTrimmed.match(/^(([IVX]+\s+)?[a-zA-Z\s]+)\s+\d+:\d+$/)
+  const bookNameMatch = suggestionTrimmed.match(/^(((?:[IVX]+|[1-3])\s*)?[a-zA-Z\s]+)\s+\d+:\d+$/)
 
   if (bookNameMatch) {
     const fullBookName = bookNameMatch[1]
@@ -232,7 +265,7 @@ export function getTabNavigationResult(
 
     // Stage 2: Has chapter -> advance to chapter with colon
     if (hasChapter) {
-      const chapterMatch = suggestionTrimmed.match(/^(([IVX]+\s+)?[a-zA-Z\s]+\s+\d+):\d+$/)
+      const chapterMatch = suggestionTrimmed.match(/^(((?:[IVX]+|[1-3])\s*)?[a-zA-Z\s]+\s+\d+):\d+$/)
       if (chapterMatch) {
         return chapterMatch[1] + ":"
       }

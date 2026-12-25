@@ -1,11 +1,17 @@
 import { invoke } from "@tauri-apps/api/core"
 import { useBibleStore } from "@/stores"
 import { presentVerse } from "@/hooks/use-broadcast"
+import { listTranslationId } from "@/lib/bilingual"
 import type { Translation, Book, Verse, CrossReference } from "@/types"
 import type { SemanticSearchResult } from "@/types/detection"
 
 // Stable action functions that use getState() instead of closing over the store.
 // This prevents the infinite re-render loop caused by useCallback deps changing every render.
+
+function listedTranslationId(): number {
+  const { translations, activeTranslationId } = useBibleStore.getState()
+  return listTranslationId(translations, activeTranslationId)
+}
 
 async function loadTranslations() {
   const translations = await invoke<Translation[]>("list_translations")
@@ -14,7 +20,7 @@ async function loadTranslations() {
 }
 
 async function loadBooks(translationId?: number) {
-  const id = translationId ?? useBibleStore.getState().activeTranslationId
+  const id = translationId ?? listedTranslationId()
   const books = await invoke<Book[]>("list_books", { translationId: id })
   useBibleStore.getState().setBooks(books)
   return books
@@ -31,7 +37,7 @@ export async function fetchChapter(
   chapter: number,
   translationId?: number
 ) {
-  const id = translationId ?? useBibleStore.getState().activeTranslationId
+  const id = translationId ?? listedTranslationId()
   return invoke<Verse[]>("get_chapter", {
     translationId: id,
     bookNumber,
@@ -55,7 +61,7 @@ async function fetchVerse(
   verse: number,
   translationId?: number
 ) {
-  const id = translationId ?? useBibleStore.getState().activeTranslationId
+  const id = translationId ?? listedTranslationId()
   return invoke<Verse | null>("get_verse", {
     translationId: id,
     bookNumber,
@@ -69,7 +75,7 @@ async function searchVerses(
   limit = 20,
   translationId?: number
 ) {
-  const id = translationId ?? useBibleStore.getState().activeTranslationId
+  const id = translationId ?? listedTranslationId()
   const results = await invoke<Verse[]>("search_verses", {
     query,
     translationId: id,
@@ -83,6 +89,7 @@ async function semanticSearch(query: string, limit = 10) {
   const results = await invoke<SemanticSearchResult[]>("semantic_search", {
     query,
     limit,
+    translationId: listedTranslationId(),
   })
   useBibleStore.getState().setSemanticResults(results)
   return results

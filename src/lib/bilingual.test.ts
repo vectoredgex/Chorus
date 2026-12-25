@@ -3,6 +3,7 @@ import type { Verse } from "@/types"
 import {
   buildVerseRenderData,
   defaultEnglish,
+  listTranslationId,
   resolveBilingual,
   topTranslation,
 } from "./bilingual"
@@ -49,6 +50,12 @@ describe("bilingual verses", () => {
     expect(blocks).toHaveLength(2)
     expect(blocks[0].segments[0]).toMatchObject({ verseNumber: 16, text: EN })
     expect(blocks[1].segments[0].text).toBe(MLT)
+  })
+
+  it("lists English in the search panel while a Malayalam Bible is picked", () => {
+    expect(listTranslationId([KJV, NIV, ML], ML.id)).toBe(NIV.id)
+    expect(listTranslationId([KJV, NIV, ML], KJV.id)).toBe(KJV.id)
+    expect(listTranslationId([ML], ML.id)).toBe(ML.id)
   })
 
   it("uses NIV as the default English, on top of Malayalam too", () => {
