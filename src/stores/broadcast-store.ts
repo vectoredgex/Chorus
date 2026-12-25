@@ -30,6 +30,8 @@ interface BroadcastState {
   // re-presented (e.g. after a translation change). Preview selection never
   // writes this — only an explicit present does.
   liveSourceVerse: Verse | null
+  /** When the operator hid the live verse, or null while it isn't hidden. */
+  hiddenAt: number | null
   // When on, detections auto-present to the live output. When off, the live
   // output only changes via explicit presents (manual operator control).
   autoLive: boolean
@@ -52,6 +54,10 @@ interface BroadcastState {
   setActiveTheme: (id: string) => void
   setLive: (live: boolean) => void
   setLiveVerse: (verse: VerseRenderData | null, source?: Verse | null) => void
+  /** Take the live verse off the outputs. The next one presented shows again. */
+  hideVerse: () => void
+  /** Bring a hidden live verse back. */
+  unhideVerse: () => void
   setAutoLive: (auto: boolean) => void
   syncBroadcastOutput: () => void
   syncBroadcastOutputFor: (outputId: string) => void
@@ -107,9 +113,16 @@ function setNestedValue(obj: Record<string, unknown>, path: string, value: unkno
   return result
 }
 
+/** The verse the outputs show right now: none while off air or hidden. */
+export function shownVerse(
+  s: Pick<BroadcastState, "isLive" | "liveVerse" | "hiddenAt">
+): VerseRenderData | null {
+  return s.isLive && s.hiddenAt === null ? s.liveVerse : null
+}
+
 function emitDraftToBroadcast(state: BroadcastState): void {
   if (!state.draftTheme) return
-  const verse = state.isLive ? state.liveVerse : null
+  const verse = shownVerse(state)
   for (const output of state.outputs) {
     if (output.themeId !== state.editingThemeId) continue
     void emitTo(outputWindowLabel(output.id), "broadcast:verse-update", {
@@ -177,6 +190,7 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   isLive: false,
   liveVerse: null,
   liveSourceVerse: null,
+  hiddenAt: null,
   autoLive: true,
   isDesignerOpen: false,
   editingThemeId: null,
@@ -259,7 +273,7 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
 
     void emitTo(outputWindowLabel(outputId), "broadcast:verse-update", {
       theme,
-      verse: s.isLive ? s.liveVerse : null,
+      verse: shownVerse(s),
     }).catch(() => {})
   },
   syncBroadcastOutput: () => {
@@ -343,6 +357,15 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   },
   setLiveVerse: (liveVerse, source = null) => {
     set({ liveVerse, liveSourceVerse: source })
+    get().syncBroadcastOutput()
+  },
+  hideVerse: () => {
+    if (!shownVerse(get())) return
+    set({ hiddenAt: Date.now() })
+    get().syncBroadcastOutput()
+  },
+  unhideVerse: () => {
+    set({ hiddenAt: null })
     get().syncBroadcastOutput()
   },
   setAutoLive: (autoLive) => set({ autoLive }),

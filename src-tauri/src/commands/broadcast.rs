@@ -1,5 +1,6 @@
 #![expect(clippy::needless_pass_by_value, reason = "Tauri command extractors require pass-by-value")]
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use base64::Engine;
@@ -27,6 +28,32 @@ fn window_label(output_id: &str) -> Result<String, String> {
 /// Map `output_id` to broadcast-output.html URL with query param.
 fn window_url(output_id: &str) -> String {
     format!("broadcast-output.html?output={output_id}")
+}
+
+/// Display outputs that are switched on, with the monitor area each one covers.
+///
+/// Such an output's window is hidden while no verse is showing, so whether it
+/// is visible does not say whether it is on. A window hidden for NDI is never
+/// in here, so it can't pop up on a screen.
+#[derive(Default)]
+pub struct DisplayOutputs(HashMap<String, MonitorArea>);
+
+#[derive(Clone, Copy)]
+struct MonitorArea {
+    pos: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+}
+
+impl MonitorArea {
+    fn apply(self, window: &tauri::WebviewWindow) -> Result<(), String> {
+        window
+            .set_position(tauri::Position::Physical(self.pos))
+            .and_then(|()| window.set_size(tauri::Size::Physical(self.size)))
+            .map_err(|e| {
+                log::error!("could not place '{}' on its monitor: {e}", window.label());
+                e.to_string()
+            })
+    }
 }
 
 #[derive(Serialize)]
@@ -95,11 +122,16 @@ pub async fn ensure_broadcast_window(
     Ok(())
 }
 
+/// Switch a display output on: put its window, still hidden, on the monitor.
+/// [`set_broadcast_visible`] shows it whenever there is a verse, on top of
+/// whatever else is on that screen (a Zoom meeting, for example).
+///
 /// Async on purpose — see [`ensure_broadcast_window`]: sync window creation
 /// deadlocks on Windows.
 #[tauri::command]
 pub async fn open_broadcast_window(
     app: tauri::AppHandle,
+    displays: State<'_, Mutex<DisplayOutputs>>,
     output_id: String,
     monitor_index: usize,
     title: Option<String>,
@@ -148,12 +180,15 @@ pub async fn open_broadcast_window(
         )
         .title(title.unwrap_or_else(|| "Chorus Output".to_string()))
         .visible(false)
-        .decorations(true)
-        .always_on_top(false)
-        .skip_taskbar(false)
-        .focused(false)
         .decorations(false)
-        .fullscreen(true)
+        // The shadow would add a border around a window that fills the screen.
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        // The verse must never take the keyboard from Zoom or from Chorus.
+        // Not `fullscreen`: Windows activates full-screen windows on show.
+        .focused(false)
+        .focusable(false)
         .minimizable(false)
         .build()
         .map_err(|e| {
@@ -162,34 +197,75 @@ pub async fn open_broadcast_window(
         })?
     };
 
-    window
-        .set_position(tauri::Position::Physical(tauri::PhysicalPosition {
-            x: pos.x,
-            y: pos.y,
-        }))
-        .map_err(|e| {
-            log::error!("open_broadcast_window: set_position failed: {e}");
-            e.to_string()
-        })?;
-    window
-        .set_size(tauri::Size::Physical(tauri::PhysicalSize {
-            width: size.width,
-            height: size.height,
-        }))
-        .map_err(|e| {
-            log::error!("open_broadcast_window: set_size failed: {e}");
-            e.to_string()
-        })?;
-    // A window created hidden for NDI has skip_taskbar(true); make sure the
-    // visible projector is reachable from the taskbar either way.
-    let _ = window.set_skip_taskbar(false);
-    window.show().map_err(|e| {
-        log::error!("open_broadcast_window: show failed: {e}");
+    let area = MonitorArea { pos: *pos, size: *size };
+    area.apply(&window)?;
+    displays
+        .lock()
+        .map_err(|e| e.to_string())?
+        .0
+        .insert(output_id, area);
+    log::info!("open_broadcast_window: '{label}' ready at ({},{}) {}x{}", pos.x, pos.y, size.width, size.height);
+
+    Ok(())
+}
+
+/// Whether a display output is switched on. Its window may be hidden.
+#[tauri::command]
+pub fn is_broadcast_open(
+    app: tauri::AppHandle,
+    displays: State<'_, Mutex<DisplayOutputs>>,
+    output_id: String,
+) -> Result<bool, String> {
+    let label = window_label(&output_id)?;
+    let on = displays
+        .lock()
+        .map_err(|e| e.to_string())?
+        .0
+        .contains_key(&output_id);
+    Ok(on && app.get_webview_window(&label).is_some())
+}
+
+/// Bring a display output's window up for a verse, or take it away again so
+/// the screen behind it is back. Does nothing for outputs that aren't on.
+///
+/// Async on purpose — see [`close_broadcast_window`].
+#[tauri::command]
+pub async fn set_broadcast_visible(
+    app: tauri::AppHandle,
+    displays: State<'_, Mutex<DisplayOutputs>>,
+    output_id: String,
+    visible: bool,
+) -> Result<(), String> {
+    let label = window_label(&output_id)?;
+    let area = displays
+        .lock()
+        .map_err(|e| e.to_string())?
+        .0
+        .get(&output_id)
+        .copied();
+    let (Some(area), Some(window)) = (area, app.get_webview_window(&label)) else {
+        return Ok(());
+    };
+    if window.is_visible().map_err(|e| e.to_string())? == visible {
+        return Ok(());
+    }
+
+    let result = if visible {
+        area.apply(&window)?;
+        // Off and on again puts it above other always-on-top windows, such as
+        // the taskbar or Zoom's own floating ones.
+        window
+            .set_always_on_top(false)
+            .and_then(|()| window.set_always_on_top(true))
+            .and_then(|()| window.show())
+    } else {
+        window.hide()
+    };
+    result.map_err(|e| {
+        log::error!("set_broadcast_visible: '{label}' visible={visible} failed: {e}");
         e.to_string()
     })?;
-    let _ = window.set_focus();
-    log::info!("open_broadcast_window: '{label}' shown at ({},{}) {}x{}", pos.x, pos.y, size.width, size.height);
-
+    log::info!("set_broadcast_visible: '{label}' visible={visible}");
     Ok(())
 }
 
@@ -200,8 +276,14 @@ pub async fn close_broadcast_window(
     app: tauri::AppHandle,
     output_id: String,
     runtime: State<'_, Mutex<NdiRuntime>>,
+    displays: State<'_, Mutex<DisplayOutputs>>,
 ) -> Result<(), String> {
     let label = window_label(&output_id)?;
+    displays
+        .lock()
+        .map_err(|e| e.to_string())?
+        .0
+        .remove(&output_id);
     if let Some(window) = app.get_webview_window(&label) {
         let ndi_active = runtime
             .lock()

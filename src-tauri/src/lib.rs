@@ -91,6 +91,7 @@ pub fn run() {
         .manage(Mutex::new(state::AppState::new()))
         .manage(Mutex::new(rhema_detection::DetectionPipeline::new()))
         .manage(Mutex::new(rhema_broadcast::ndi::NdiRuntime::default()))
+        .manage(Mutex::new(commands::broadcast::DisplayOutputs::default()))
         .manage(Mutex::new(rhema_detection::DirectDetector::new()))
         .manage(Mutex::new(rhema_detection::DetectionMerger::new()))
         .manage(Mutex::new(rhema_detection::ReadingMode::new()))
@@ -121,6 +122,8 @@ pub fn run() {
             commands::broadcast::list_monitors,
             commands::broadcast::ensure_broadcast_window,
             commands::broadcast::open_broadcast_window,
+            commands::broadcast::is_broadcast_open,
+            commands::broadcast::set_broadcast_visible,
             commands::broadcast::close_broadcast_window,
             commands::broadcast::start_ndi,
             commands::broadcast::stop_ndi,
@@ -135,6 +138,18 @@ pub fn run() {
             commands::remote::get_http_status,
             commands::remote::update_remote_status,
         ])
+        // An output window is hidden between verses. Left behind, it would keep
+        // Chorus running unseen after the main window is closed.
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                for (label, output) in window.app_handle().webview_windows() {
+                    if label.starts_with("broadcast-") {
+                        let _ = output.destroy();
+                    }
+                }
+            }
+        })
         .setup(|app| {
             use tauri::Manager;
 

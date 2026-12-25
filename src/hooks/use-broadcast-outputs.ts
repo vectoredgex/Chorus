@@ -1,6 +1,15 @@
 import { useEffect } from "react"
 import { listen } from "@tauri-apps/api/event"
+import { register, unregister } from "@tauri-apps/plugin-global-shortcut"
+import { remoteActions } from "@/lib/remote-actions"
 import { useBroadcastStore } from "@/stores"
+
+/** Works while another program, such as Zoom, has the keyboard. */
+export const HIDE_KEY = "F9"
+
+// One step at a time: React mounts twice in development, and the first mount's
+// clean-up must not undo the second one's registration.
+let hideKey: Promise<void> = Promise.resolve()
 
 interface OutputReadyPayload {
   outputId?: string
@@ -40,6 +49,31 @@ export function useBroadcastOutputs(): void {
     return () => {
       for (const id of timeouts) clearTimeout(id)
       void unlistenPromise.then((unlisten) => unlisten())
+    }
+  }, [])
+
+  // A click on the verse itself hides it: with one screen, or a mirrored one,
+  // the verse covers the Hide button too.
+  useEffect(() => {
+    const unlistenPromise = listen("broadcast:hide-verse", () => {
+      useBroadcastStore.getState().hideVerse()
+    })
+    return () => void unlistenPromise.then((unlisten) => unlisten())
+  }, [])
+
+  useEffect(() => {
+    // Unregister first: a reload leaves the key registered, and registering it
+    // again would fail.
+    hideKey = hideKey
+      .then(() => unregister(HIDE_KEY).catch(() => {}))
+      .then(() =>
+        register(HIDE_KEY, (event) => {
+          if (event.state === "Pressed") remoteActions.toggleHidden()
+        })
+      )
+      .catch((e) => console.warn(`[broadcast] ${HIDE_KEY} is taken by another program:`, e))
+    return () => {
+      hideKey = hideKey.then(() => unregister(HIDE_KEY)).catch(() => {})
     }
   }, [])
 }

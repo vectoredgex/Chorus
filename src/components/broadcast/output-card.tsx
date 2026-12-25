@@ -22,6 +22,7 @@ import { CanvasVerse } from "@/components/ui/canvas-verse"
 import { cn } from "@/lib/utils"
 import { ndiFrameRateToNumber, ndiResolutionDimensions } from "@/lib/broadcast-output-control"
 import { useBroadcastStore } from "@/stores"
+import { shownVerse } from "@/stores/broadcast-store"
 import type { BroadcastOutput, BroadcastOutputStatus } from "@/types"
 import { MAIN_OUTPUT_ID } from "@/types"
 
@@ -57,8 +58,7 @@ export function OutputCard({
   busy = false,
 }: OutputCardProps) {
   const themes = useBroadcastStore((s) => s.themes)
-  const isLive = useBroadcastStore((s) => s.isLive)
-  const liveVerse = useBroadcastStore((s) => s.liveVerse)
+  const verse = useBroadcastStore(shownVerse)
   const renameOutput = useBroadcastStore((s) => s.renameOutput)
 
   const [renaming, setRenaming] = useState(false)
@@ -81,7 +81,7 @@ export function OutputCard({
         {theme ? (
           <CanvasVerse
             theme={theme}
-            verse={isLive && onAir ? liveVerse : null}
+            verse={onAir ? verse : null}
             className={cn("aspect-video w-full", !onAir && "opacity-45 saturate-50")}
           />
         ) : (
@@ -103,7 +103,7 @@ export function OutputCard({
               !onAir && "bg-muted-foreground"
             )}
           />
-          {onAir ? (output.type === "display" ? "Live" : "Streaming") : "Off"}
+          {onAir ? (output.type === "display" ? (verse ? "Live" : "Ready") : "Streaming") : "Off"}
         </span>
       </div>
 

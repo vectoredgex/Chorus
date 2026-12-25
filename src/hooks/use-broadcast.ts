@@ -19,6 +19,25 @@ export function toVerseRenderData(verse: Verse, translation: string): VerseRende
 let presentSeq = 0
 
 /**
+ * The engines report one spoken reference several times over a few seconds, and
+ * the preacher then often reads the verse out. For this long after the operator
+ * hid a verse, hearing that same verse doesn't bring it back.
+ */
+export const HIDDEN_VERSE_HOLD_MS = 15_000
+
+function wasJustHidden(verse: Verse): boolean {
+  const { hiddenAt, liveSourceVerse: hidden } = useBroadcastStore.getState()
+  return (
+    hiddenAt !== null &&
+    hidden !== null &&
+    Date.now() - hiddenAt < HIDDEN_VERSE_HOLD_MS &&
+    hidden.book_number === verse.book_number &&
+    hidden.chapter === verse.chapter &&
+    hidden.verse === verse.verse
+  )
+}
+
+/**
  * Refetch the full verse from the backend and present it to preview + live
  * output. Queue/detection items may carry partial verse objects (empty text,
  * synthetic id 0, stale translation_id), so always look the verse up by
@@ -27,9 +46,14 @@ let presentSeq = 0
  *
  * This is the ONLY path that changes the live output verse. Manual selection
  * (verse click, arrow navigation, search) presents directly; detections update
- * only the preview unless the Auto toggle is on.
+ * only the preview unless the Auto toggle is on. Detections pass `heard`, so
+ * they leave a verse the operator has just hidden alone.
  */
-export async function presentVerse(verse: Verse): Promise<void> {
+export async function presentVerse(
+  verse: Verse,
+  { heard = false }: { heard?: boolean } = {},
+): Promise<void> {
+  if (heard && wasJustHidden(verse)) return
   presentSeq += 1
   const ticket = presentSeq
   mark(`presentVerse start ${verse.book_name} ${verse.chapter}:${verse.verse}`)
@@ -79,8 +103,12 @@ export async function presentVerse(verse: Verse): Promise<void> {
     return
   }
 
+  // Hidden while the text was being fetched.
+  if (heard && wasJustHidden(verseToPresent)) return
+
   // Keep the preview in sync with what was just presented.
   bibleState.selectVerse(verseToPresent)
+  useBroadcastStore.setState({ hiddenAt: null })
   useBroadcastStore.getState().setLiveVerse(render, verseToPresent)
   mark(`presentVerse end ${verseToPresent.book_name} ${verseToPresent.chapter}:${verseToPresent.verse}`)
 }

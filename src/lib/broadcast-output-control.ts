@@ -2,7 +2,6 @@ import { toast } from "sonner"
 import { info as logInfo, error as logError } from "@tauri-apps/plugin-log"
 import { invoke } from "@tauri-apps/api/core"
 import { emitTo } from "@tauri-apps/api/event"
-import { getAllWindows } from "@tauri-apps/api/window"
 import { useBroadcastStore } from "@/stores"
 import type {
   BroadcastOutput,
@@ -68,15 +67,10 @@ export function syncNdiConfigToOutput(output: BroadcastOutput, active: boolean):
   }).catch(() => {})
 }
 
-/**
- * A window hidden for NDI still exists — only a visible one counts as an
- * open preview.
- */
-async function isPreviewWindowVisible(outputId: string): Promise<boolean> {
+/** Whether a display output is on. Its window only shows while there's a verse. */
+async function isDisplayOpen(outputId: string): Promise<boolean> {
   try {
-    const windows = await getAllWindows()
-    const window = windows.find((w) => w.label === outputWindowLabel(outputId))
-    return window ? await window.isVisible() : false
+    return await invoke<boolean>("is_broadcast_open", { outputId })
   } catch {
     return false
   }
@@ -84,7 +78,7 @@ async function isPreviewWindowVisible(outputId: string): Promise<boolean> {
 
 /** Refresh the store's runtime status for one output from the OS. */
 export async function reconcileOutputStatus(output: BroadcastOutput): Promise<void> {
-  const previewOpen = await isPreviewWindowVisible(output.id)
+  const previewOpen = await isDisplayOpen(output.id)
   let ndiActive = false
   try {
     const status = await invoke<{ active: boolean } | null>("get_ndi_status", {
@@ -101,8 +95,9 @@ export async function reconcileOutputStatus(output: BroadcastOutput): Promise<vo
 }
 
 /**
- * Put an output on air: open its projector window (display) or start its NDI
- * sender (ndi). Returns whether the output actually came up. Errors surface
+ * Put an output on air: ready its projector window, which comes up
+ * with each verse (display), or start its NDI sender
+ * (ndi). Returns whether the output actually came up. Errors surface
  * as toasts.
  */
 export async function enableOutput(output: BroadcastOutput): Promise<boolean> {
@@ -114,8 +109,8 @@ export async function enableOutput(output: BroadcastOutput): Promise<boolean> {
         monitorIndex: output.monitorIndex,
         title: output.name,
       })
-      const opened = await isPreviewWindowVisible(output.id)
-      void logInfo(`[broadcast-ui] open_broadcast_window '${output.id}' ok, visible=${opened}`)
+      const opened = await isDisplayOpen(output.id)
+      void logInfo(`[broadcast-ui] open_broadcast_window '${output.id}' ok, open=${opened}`)
       store.setOutputStatus(output.id, { previewOpen: opened, ndiActive: false })
       if (!opened) return false
       store.syncBroadcastOutputFor(output.id)

@@ -110,7 +110,7 @@ export function TranscriptPanel() {
       // display when auto-live is on — otherwise the operator presents
       // manually (issue #105).
       if (useBroadcastStore.getState().autoLive) {
-        void presentVerse(detectedVerse)
+        void presentVerse(detectedVerse, { heard: true })
       } else {
         bibleActions.selectVerse(detectedVerse)
       }
@@ -207,7 +207,7 @@ export function TranscriptPanel() {
       // Same auto-live gate as detections: preview always follows, the live
       // display only when the operator allows it (issue #105).
       if (useBroadcastStore.getState().autoLive) {
-        void presentVerse(advanceVerse)
+        void presentVerse(advanceVerse, { heard: true })
       } else {
         bibleActions.selectVerse(advanceVerse)
       }

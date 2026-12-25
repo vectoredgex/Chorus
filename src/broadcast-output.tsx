@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client"
 import { useRef, useEffect, useCallback } from "react"
 import { invoke } from "@tauri-apps/api/core"
+import { emitTo } from "@tauri-apps/api/event"
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow"
 import { onThemeFontsLoaded, renderVerse } from "@/lib/verse-renderer"
 import { preloadThemeImages, themeImageCache } from "@/lib/theme-image-cache"
@@ -30,6 +31,18 @@ const OUTPUT_ID = new URLSearchParams(window.location.search).get("output") ?? "
 interface BroadcastPayload {
   theme: BroadcastTheme
   verse: VerseRenderData | null
+}
+
+// One at a time, so a quick hide after a show can't overtake it.
+let visibility: Promise<unknown> = Promise.resolve()
+
+/** Come up over the other programs on this screen, or get out of their way. */
+function setVisible(visible: boolean): void {
+  visibility = visibility.then(() =>
+    invoke("set_broadcast_visible", { outputId: OUTPUT_ID, visible }).catch((error) =>
+      console.warn("[broadcast-output] set_broadcast_visible failed", error)
+    )
+  )
 }
 
 function BroadcastCanvas() {
@@ -209,6 +222,8 @@ function BroadcastCanvas() {
         themeId: event.payload.theme.id,
       })
       draw()
+      // After drawing, so the window never comes up with the previous verse.
+      setVisible(event.payload.verse !== null)
       pushNdiBurst()
     })
 
@@ -276,7 +291,11 @@ function BroadcastCanvas() {
 
   return (
     <>
-      <canvas ref={canvasRef} style={fill} />
+      <canvas
+        ref={canvasRef}
+        style={fill}
+        onClick={() => void emitTo("main", "broadcast:hide-verse").catch(() => {})}
+      />
       <canvas
         ref={fadeCanvasRef}
         style={{ ...fill, position: "fixed", inset: 0, opacity: 0, pointerEvents: "none" }}

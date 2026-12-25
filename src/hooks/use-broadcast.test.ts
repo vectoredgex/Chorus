@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Verse } from "@/types"
-import { presentVerse } from "./use-broadcast"
+import { HIDDEN_VERSE_HOLD_MS, presentVerse } from "./use-broadcast"
 import { useBibleStore } from "@/stores/bible-store"
-import { useBroadcastStore } from "@/stores/broadcast-store"
+import { shownVerse, useBroadcastStore } from "@/stores/broadcast-store"
+import { remoteActions } from "@/lib/remote-actions"
 
 const mockInvoke = vi.fn()
 
@@ -188,5 +189,85 @@ describe("presentVerse", () => {
     expect(useBroadcastStore.getState().liveVerse?.reference).toBe(
       "Genesis 1:2 (NKJV)",
     )
+  })
+})
+
+describe("hiding the verse on the big screen", () => {
+  const verse = (n: number): Verse => ({
+    id: n,
+    translation_id: 1,
+    book_number: 43,
+    book_name: "John",
+    book_abbreviation: "Jn",
+    chapter: 3,
+    verse: n,
+    text: `Text of verse ${n}`,
+  })
+  const shown = () => shownVerse(useBroadcastStore.getState())?.reference ?? null
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    mockInvoke.mockReset()
+    mockInvoke.mockImplementation((_cmd: string, args: { verse: number }) =>
+      Promise.resolve(verse(args.verse)),
+    )
+    useBroadcastStore.setState({
+      isLive: true,
+      liveVerse: null,
+      liveSourceVerse: null,
+      hiddenAt: null,
+    })
+    await presentVerse(verse(16), { heard: true })
+    expect(shown()).toContain("John 3:16")
+    useBroadcastStore.getState().hideVerse()
+    expect(shown()).toBeNull()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("shows the next verse by itself", async () => {
+    await presentVerse(verse(17), { heard: true })
+    expect(shown()).toContain("John 3:17")
+  })
+
+  it("keeps a hidden verse away while the same words are still being heard", async () => {
+    vi.advanceTimersByTime(HIDDEN_VERSE_HOLD_MS - 1)
+    await presentVerse(verse(16), { heard: true })
+    expect(shown()).toBeNull()
+  })
+
+  it("shows the same verse when it is said again later", async () => {
+    vi.advanceTimersByTime(HIDDEN_VERSE_HOLD_MS)
+    await presentVerse(verse(16), { heard: true })
+    expect(shown()).toContain("John 3:16")
+  })
+
+  it("shows the same verse at once when the operator picks it", async () => {
+    await presentVerse(verse(16))
+    expect(shown()).toContain("John 3:16")
+  })
+
+  it("stays hidden when hide is pressed while the verse is being fetched again", async () => {
+    vi.advanceTimersByTime(HIDDEN_VERSE_HOLD_MS)
+    const pending = presentVerse(verse(16), { heard: true })
+    useBroadcastStore.setState({ hiddenAt: Date.now() })
+    await pending
+    expect(shown()).toBeNull()
+  })
+
+  it("stays hidden when only the translation changes", () => {
+    useBroadcastStore
+      .getState()
+      .setLiveVerse({ reference: "John 3:16 (KJV)", segments: [] }, verse(16))
+    expect(shown()).toBeNull()
+  })
+
+  it("brings the verse back with a second press", () => {
+    remoteActions.toggleHidden()
+    expect(shown()).toContain("John 3:16")
+    remoteActions.toggleHidden()
+    expect(shown()).toBeNull()
   })
 })

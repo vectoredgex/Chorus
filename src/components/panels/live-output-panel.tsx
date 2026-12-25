@@ -4,23 +4,23 @@ import { CanvasVerse } from "@/components/ui/canvas-verse"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { useBroadcastStore, useBibleStore, useSettingsStore } from "@/stores"
-import { presentVerse } from "@/hooks/use-broadcast"
+import { Button } from "@/components/ui/button"
+import { HIDE_KEY } from "@/hooks/use-broadcast-outputs"
+import { remoteActions } from "@/lib/remote-actions"
+import { shownVerse } from "@/stores/broadcast-store"
 import { resolveBilingual } from "@/lib/bilingual"
 
 export function LiveOutputPanel() {
   const isLive = useBroadcastStore((s) => s.isLive)
   const autoLive = useBroadcastStore((s) => s.autoLive)
-  const liveVerse = useBroadcastStore((s) => s.liveVerse)
+  const hidden = useBroadcastStore((s) => s.hiddenAt !== null)
+  const verseData = useBroadcastStore(shownVerse)
   const themes = useBroadcastStore((s) => s.themes)
   const activeThemeId = useBroadcastStore((s) => s.activeThemeId)
   const activeTranslationId = useBibleStore((s) => s.activeTranslationId)
   const showMalayalam = useSettingsStore((s) => s.showMalayalam)
 
   const activeTheme = themes.find((t) => t.id === activeThemeId) ?? themes[0]
-
-  // The live output renders only what was explicitly presented — it no longer
-  // follows the preview selection, so detections can't override the operator.
-  const verseData = isLive ? liveVerse : null
 
   // Refetch the live verse when the translation changes so the live output
   // text follows the new translation. Updates the live output only — the
@@ -36,16 +36,6 @@ export function LiveOutputPanel() {
       })
       .catch(() => {})
   }, [activeTranslationId, showMalayalam])
-
-  const handleGoLive = (checked: boolean) => {
-    useBroadcastStore.getState().setLive(checked)
-    // Going live with nothing presented yet: present the current preview
-    // verse so the output isn't blank.
-    if (checked && !useBroadcastStore.getState().liveVerse) {
-      const selected = useBibleStore.getState().selectedVerse
-      if (selected) void presentVerse(selected)
-    }
-  }
 
   return (
     <div
@@ -86,7 +76,7 @@ export function LiveOutputPanel() {
           </span>
           <Switch
             checked={isLive}
-            onCheckedChange={handleGoLive}
+            onCheckedChange={(checked) => useBroadcastStore.getState().setLive(checked)}
             className="data-[state=checked]:bg-emerald-500"
           />
         </label>
@@ -99,6 +89,18 @@ export function LiveOutputPanel() {
         )}
       >
         <CanvasVerse theme={activeTheme} verse={verseData} />
+      </div>
+
+      <div className="shrink-0 px-3 pb-3">
+        <Button
+          variant={hidden ? "outline" : "destructive"}
+          className="w-full"
+          disabled={!isLive || (!verseData && !hidden)}
+          title="Takes the verse off the big screen. Chorus keeps listening, and the next verse shows by itself."
+          onClick={remoteActions.toggleHidden}
+        >
+          {hidden ? "Show again" : "Hide verse"} ({HIDE_KEY})
+        </Button>
       </div>
     </div>
   )

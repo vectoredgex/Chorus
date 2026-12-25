@@ -86,5 +86,12 @@ export const remoteActions = {
   bibleNext: () => stepVerse("next"),
   biblePrev: () => stepVerse("prev"),
 
+  /** Take the verse off the screen, or bring the one just hidden back. */
+  toggleHidden: () => {
+    const { hiddenAt, hideVerse, unhideVerse } = useBroadcastStore.getState()
+    if (hiddenAt === null) hideVerse()
+    else unhideVerse()
+  },
+
   toggleOnAir: (active: boolean) => useBroadcastStore.getState().setLive(active),
 }
