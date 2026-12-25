@@ -8,12 +8,15 @@ interface CanvasVerseProps {
   theme: BroadcastTheme
   verse: VerseRenderData | null
   className?: string
+  /** Shrink to the parent's height as well as its width. The parent needs a height. */
+  fit?: boolean
 }
 
 export const CanvasVerse = memo(function CanvasVerse({
   theme,
   verse,
   className,
+  fit = false,
 }: CanvasVerseProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -70,9 +73,23 @@ export const CanvasVerse = memo(function CanvasVerse({
   // font metrics are corrected.
   useEffect(() => onThemeFontsLoaded(() => draw()), [draw])
 
-  return (
-    <div ref={containerRef} className={cn("w-full", className)}>
+  const { width, height } = theme.resolution
+  const picture = (
+    <div
+      ref={containerRef}
+      className={cn("w-full", className)}
+      style={fit ? { width: `min(100cqw, ${width / height} * 100cqh)` } : undefined}
+    >
       <canvas ref={canvasRef} className="w-full rounded-md" />
+    </div>
+  )
+  if (!fit) return picture
+  return (
+    <div
+      className="flex size-full items-center justify-center"
+      style={{ containerType: "size" }}
+    >
+      {picture}
     </div>
   )
 })

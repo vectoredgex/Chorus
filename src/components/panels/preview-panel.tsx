@@ -64,7 +64,7 @@ export function PreviewPanel() {
     >
       <PanelHeader title="Program preview" />
       <div className="flex min-h-0 flex-1 items-center justify-center p-3">
-        <CanvasVerse theme={activeTheme} verse={verseData} />
+        <CanvasVerse theme={activeTheme} verse={verseData} fit />
       </div>
     </div>
   )

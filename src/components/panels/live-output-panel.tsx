@@ -88,11 +88,12 @@ export function LiveOutputPanel() {
           !isLive && "opacity-40"
         )}
       >
-        <CanvasVerse theme={activeTheme} verse={verseData} />
+        <CanvasVerse theme={activeTheme} verse={verseData} fit />
       </div>
 
       <div className="shrink-0 px-3 pb-3">
         <Button
+          size="sm"
           variant={hidden ? "outline" : "destructive"}
           className="w-full"
           disabled={!isLive || (!verseData && !hidden)}
