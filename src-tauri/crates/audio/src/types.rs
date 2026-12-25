@@ -7,6 +7,8 @@ pub struct DeviceInfo {
     pub sample_rate: u32,
     pub channels: u16,
     pub is_default: bool,
+    /// An output (speakers, TV) whose sound is recorded, not a microphone.
+    pub is_output: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

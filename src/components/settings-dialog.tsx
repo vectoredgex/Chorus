@@ -54,7 +54,7 @@ import { useTranscriptStore } from "@/stores/transcript-store"
 import { useTutorialStore } from "@/stores/tutorial-store"
 import { useSettingsDialogStore } from "@/lib/settings-dialog"
 import { REMOTE_EVENTS } from "@/lib/remote-events"
-import type { DeviceInfo } from "@/types/audio"
+import { isComputerSound, type DeviceInfo } from "@/types/audio"
 
 /* -------------------------------------------------------------------------- */
 /*  Nav definition                                                            */
@@ -159,7 +159,11 @@ function AudioSection() {
     setGain,
   } = useSettingsStore()
 
+  const isTranscribing = useTranscriptStore((s) => s.isTranscribing)
   const [devices, setDevices] = useState<DeviceInfo[]>([])
+  const inputs = devices.filter((d) => !d.is_output)
+  const outputs = devices.filter((d) => d.is_output)
+  const recordsComputer = isComputerSound(audioDeviceId)
   const [loading, setLoading] = useState(true)
 
   const loadDevices = useCallback(async () => {
@@ -201,18 +205,31 @@ function AudioSection() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__default__">System default</SelectItem>
-            {devices.map((device) => (
+            {inputs.map((device) => (
               <SelectItem key={device.id} value={device.id}>
                 {device.name}
                 {device.is_default ? " (default)" : ""}
               </SelectItem>
             ))}
+            {outputs.map((device) => (
+              <SelectItem key={device.id} value={device.id}>
+                {device.is_default
+                  ? "Computer sound (Zoom, YouTube)"
+                  : `Computer sound from ${device.name}`}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
         <p className="text-[0.625rem] text-muted-foreground">
-          Selected device persists across sessions. Leave as system default to
-          follow OS audio routing.
+          {recordsComputer
+            ? "Chorus hears everything this computer plays, without the microphone. Keep other sounds off during the meeting."
+            : "Selected device persists across sessions. Leave as system default to follow OS audio routing."}
         </p>
+        {isTranscribing && (
+          <p className="text-[0.625rem] text-amber-500">
+            A new choice is used after you stop and start listening again.
+          </p>
+        )}
       </div>
 
       {/* Test input */}

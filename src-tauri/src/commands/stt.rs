@@ -447,6 +447,7 @@ pub async fn start_transcription(
                 log::info!("Audio capture started on fanout thread");
 
                 let mut last_frame_at = Instant::now();
+                let mut output_checked_at = Instant::now();
 
                 // Inner loop: pump frames until loss is detected or stop is requested.
                 loop {
@@ -475,6 +476,16 @@ pub async fn start_transcription(
                             announced_lost = true;
                         }
                         break; // drop `capture`, outer loop rebuilds
+                    }
+
+                    // Recording the computer's own sound: follow it when it
+                    // moves to another output (e.g. a TV is plugged in).
+                    if output_checked_at.elapsed() > Duration::from_secs(2) {
+                        output_checked_at = Instant::now();
+                        if capture.output_moved() {
+                            log::info!("[AUDIO] The computer's sound moved — following it");
+                            break;
+                        }
                     }
 
                     match audio_rx.recv_timeout(Duration::from_millis(100)) {
