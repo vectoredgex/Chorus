@@ -5,6 +5,7 @@ import { useAudioStore } from "@/stores/audio-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { useTranscriptStore } from "@/stores/transcript-store"
 import { mark } from "@/lib/latency-marks"
+import { reportShown } from "@/lib/report-shown"
 import { useTauriEvent } from "./use-tauri-event"
 
 interface TranscriptPartialPayload {
@@ -106,6 +107,7 @@ export function useTranscription(options?: UseTranscriptionOptions) {
   useTauriEvent<TranscriptPartialPayload>("transcript_partial", (payload) => {
     mark(`transcript_partial received "${payload.text.slice(0, 30)}"`)
     useTranscriptStore.getState().setPartial(payload.text)
+    reportShown("partial")
   })
 
   useTauriEvent<TranscriptPartialPayload>("transcript_final", (payload) => {

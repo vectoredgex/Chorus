@@ -134,15 +134,16 @@ pub struct VerseSearchRow {
     pub text: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_translation_verses_for_search(
     state: State<'_, Mutex<AppState>>,
     translation_id: i64,
 ) -> Result<Vec<VerseSearchRow>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let db = app_state
-        .bible_db
-        .as_ref()
+    let db = state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .search_db
+        .clone()
         .ok_or_else(|| "Bible database not loaded".to_string())?;
 
     db.load_translation_verses_for_search(translation_id)

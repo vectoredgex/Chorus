@@ -33,11 +33,26 @@ export function observeLongTasks(): void {
   if (longTasksObserved) return
   longTasksObserved = true
   if (typeof PerformanceObserver === "undefined") return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let count = 0
+  let total = 0
+  let longest = 0
   try {
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        mark(`longtask dur=${Math.round(entry.duration)}ms name=${entry.name}`)
+        count += 1
+        total += entry.duration
+        longest = Math.max(longest, entry.duration)
       }
+      // One line for all stalls in five seconds: each line is a call to the
+      // backend, and one per stall made a busy window even busier.
+      timer ??= setTimeout(() => {
+        mark(
+          `longtasks n=${count} total=${Math.round(total)}ms max=${Math.round(longest)}ms`
+        )
+        timer = undefined
+        count = total = longest = 0
+      }, 5000)
     })
     observer.observe({ type: "longtask", buffered: false })
   } catch {

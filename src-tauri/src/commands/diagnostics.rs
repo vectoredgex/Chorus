@@ -151,7 +151,7 @@ fn header(
 /// Collect the log for the requested window as one text blob.
 ///
 /// `since_minutes` of `None` means everything still on disk.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_diagnostics(
     app: tauri::AppHandle,
     since_minutes: Option<u64>,

@@ -1,6 +1,8 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { litBars } from "@/lib/lit-bars"
+import { useAudioStore } from "@/stores/audio-store"
 
 const BAR_COLORS = [
   "bg-confidence-high",
@@ -12,7 +14,6 @@ const BAR_COLORS = [
 ] as const
 
 function LevelMeter({
-  className,
   level,
   bars = 4,
   ...props
@@ -20,16 +21,39 @@ function LevelMeter({
   level: number
   bars?: number
 }) {
-  const scaled = Math.min(level / 0.25, 1)
-  const curved = Math.pow(scaled, 0.4)
-  const litCount = Math.round(curved * bars)
+  const litCount = litBars(level, bars)
+
+  return <Bars litCount={litCount} bars={bars} {...props} />
+}
+
+/**
+ * The live sound level. It reads the store itself and only redraws when a bar
+ * goes on or off, so the many level updates per second never redraw the panel
+ * around it. Don't read `level` from the store in a bigger component: doing
+ * that in the top bar made verses show up more than a minute late.
+ */
+function LiveLevelMeter({ bars = 4 }: { bars?: number }) {
+  const litCount = useAudioStore((s) => litBars(s.level.rms, bars))
+
+  return <Bars litCount={litCount} bars={bars} />
+}
+
+function Bars({
+  className,
+  litCount,
+  bars,
+  ...props
+}: React.ComponentProps<"div"> & {
+  litCount: number
+  bars: number
+}) {
 
   return (
     <div
       data-slot="level-meter"
       className={cn("flex items-end gap-px", className)}
       role="meter"
-      aria-valuenow={Math.round(curved * 100)}
+      aria-valuenow={Math.round((litCount / bars) * 100)}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-label="Microphone level"
@@ -54,4 +78,4 @@ function LevelMeter({
   )
 }
 
-export { LevelMeter }
+export { LevelMeter, LiveLevelMeter }

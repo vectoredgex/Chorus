@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react"
+import { memo, useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { invoke } from "@tauri-apps/api/core"
 // Using native overflow-y-auto instead of Radix ScrollArea for reliable scrolling in flex layouts
 import { Button } from "@/components/ui/button"
@@ -107,6 +107,106 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
     </>
   )
 }
+
+function handleVerseClick(verse: Verse) {
+  bibleActions.selectVerse(verse)
+  void presentVerse(verse)
+}
+
+/**
+ * One verse of the open chapter. Showing a verse updates this panel several
+ * times, and drawing a whole chapter each time held the verse up, so a row only
+ * redraws when it changes. A chapter that is loaded again brings new objects
+ * for the same verses; the id tells whether it is the same text.
+ */
+const ChapterVerseRow = memo(function ChapterVerseRow({
+  verse,
+  selected,
+  queued,
+}: {
+  verse: Verse
+  selected: boolean
+  queued: boolean
+}) {
+  return (
+    <div
+      id={`verse-${verse.id}`}
+      onClick={() => handleVerseClick(verse)}
+      className={cn(
+        "group flex cursor-pointer items-center gap-3 rounded-lg p-3 transition-colors",
+        selected
+          ? "border border-lime-500/50 bg-lime-500/10"
+          : "border border-transparent hover:bg-muted/50"
+      )}
+    >
+      <span className="w-6 shrink-0 text-right text-sm font-semibold text-primary">
+        {verse.verse}
+      </span>
+      <p className="flex-1 text-sm leading-relaxed text-foreground/80">
+        {verse.text}
+      </p>
+      {queued ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                className="flex size-6 shrink-0 cursor-pointer items-center justify-center"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  const store = useQueueStore.getState()
+                  const idx = store.findDuplicate(verse.book_number, verse.chapter, verse.verse)
+                  if (idx !== -1) {
+                    store.flashItem(store.items[idx].id)
+                    document.querySelector(`[data-slot="queue-panel"] [data-queue-idx="${idx}"]`)
+                      ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+                  }
+                }}
+              >
+                <CheckIcon className="size-4 text-ai-direct" />
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="left">Already in queue</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className={cn(
+                  "shrink-0 opacity-0 group-hover:opacity-100 transition-opacity",
+                  selected
+                    ? "hover:bg-lime-500/20 hover:text-lime-500"
+                    : "bg-primary/40! text-primary-foreground hover:bg-primary!"
+                )}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  useQueueStore.getState().addItem({
+                    id: crypto.randomUUID(),
+                    verse,
+                    reference: `${verse.book_name} ${verse.chapter}:${verse.verse}`,
+                    confidence: 1,
+                    source: "manual",
+                    added_at: Date.now(),
+                  })
+                }}
+              >
+                <PlusIcon className="size-3" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="left">Add to queue</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      )}
+    </div>
+  )
+}, (prev, next) =>
+  prev.verse.id === next.verse.id &&
+  prev.selected === next.selected &&
+  prev.queued === next.queued
+)
 
 // Monotonic ticket so an older chapter load that resolves late can neither
 // select its verse nor clear a newer navigation's pending target.
@@ -298,11 +398,6 @@ export function SearchPanel() {
 
     return unsubscribe
   }, [applyNavigationSelection])
-
-  const handleVerseClick = useCallback((verse: Verse) => {
-    bibleActions.selectVerse(verse)
-    void presentVerse(verse)
-  }, [])
 
   // Arrow key navigation. Up and Down run the same stepping action the remote
   // bible_next / bible_prev commands do, so the two surfaces cannot diverge.
@@ -704,79 +799,12 @@ export function SearchPanel() {
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="flex flex-col gap-0 p-2">
               {currentChapter.map((verse) => (
-                <div
+                <ChapterVerseRow
                   key={verse.id}
-                  id={`verse-${verse.id}`}
-                  onClick={() => handleVerseClick(verse)}
-                  className={cn(
-                    "group flex cursor-pointer items-center gap-3 rounded-lg p-3 transition-colors",
-                    verse.id === effectiveSelectedVerseId
-                      ? "border border-lime-500/50 bg-lime-500/10"
-                      : "border border-transparent hover:bg-muted/50"
-                  )}
-                >
-                  <span className="w-6 shrink-0 text-right text-sm font-semibold text-primary">
-                    {verse.verse}
-                  </span>
-                  <p className="flex-1 text-sm leading-relaxed text-foreground/80">
-                    {verse.text}
-                  </p>
-                  {queuedVerseKeys.has(`${verse.book_number}:${verse.chapter}:${verse.verse}`) ? (
-                    <TooltipProvider>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span
-                            className="flex size-6 shrink-0 cursor-pointer items-center justify-center"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              const store = useQueueStore.getState()
-                              const idx = store.findDuplicate(verse.book_number, verse.chapter, verse.verse)
-                              if (idx !== -1) {
-                                store.flashItem(store.items[idx].id)
-                                document.querySelector(`[data-slot="queue-panel"] [data-queue-idx="${idx}"]`)
-                                  ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-                              }
-                            }}
-                          >
-                            <CheckIcon className="size-4 text-ai-direct" />
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="left">Already in queue</TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  ) : (
-                    <TooltipProvider>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            className={cn(
-                              "shrink-0 opacity-0 group-hover:opacity-100 transition-opacity",
-                              verse.id === effectiveSelectedVerseId
-                                ? "hover:bg-lime-500/20 hover:text-lime-500"
-                                : "bg-primary/40! text-primary-foreground hover:bg-primary!"
-                            )}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              useQueueStore.getState().addItem({
-                                id: crypto.randomUUID(),
-                                verse,
-                                reference: `${verse.book_name} ${verse.chapter}:${verse.verse}`,
-                                confidence: 1,
-                                source: "manual",
-                                added_at: Date.now(),
-                              })
-                            }}
-                          >
-                            <PlusIcon className="size-3" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent side="left">Add to queue</TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  )}
-                </div>
+                  verse={verse}
+                  selected={verse.id === effectiveSelectedVerseId}
+                  queued={queuedVerseKeys.has(`${verse.book_number}:${verse.chapter}:${verse.verse}`)}
+                />
               ))}
             </div>
           </div>

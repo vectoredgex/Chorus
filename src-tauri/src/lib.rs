@@ -2,6 +2,7 @@ mod commands;
 mod events;
 mod memstats;
 mod state;
+mod ui_updates;
 
 use std::sync::Mutex;
 
@@ -51,7 +52,6 @@ pub fn run() {
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
                         file_name: Some("rhema".into()),
                     }),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
                 ])
                 // The stock 40 KB / KeepOne default *deletes* the previous file,
                 // which left well under an hour of history — useless for
@@ -89,6 +89,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(Mutex::new(state::AppState::new()))
+        .manage(ui_updates::UiUpdates::new())
         .manage(Mutex::new(rhema_detection::DetectionPipeline::new()))
         .manage(Mutex::new(rhema_broadcast::ndi::NdiRuntime::default()))
         .manage(Mutex::new(commands::broadcast::DisplayOutputs::default()))
@@ -111,6 +112,7 @@ pub fn run() {
             commands::detection::detect_verses,
             commands::detection::detection_status,
             commands::detection::ui_mark,
+            ui_updates::update_shown,
             commands::detection::semantic_search,
             commands::detection::reading_mode_status,
             commands::detection::stop_reading_mode,
@@ -178,10 +180,13 @@ pub fn run() {
             if db_path.exists() {
                 let bible_db = rhema_bible::BibleDb::open(&db_path)
                     .expect("Failed to open Bible database");
+                let search_db = rhema_bible::BibleDb::open(&db_path)
+                    .expect("Failed to open Bible database");
 
                 let managed_state = app.state::<Mutex<state::AppState>>();
                 let mut state = managed_state.lock().unwrap();
                 state.bible_db = Some(bible_db);
+                state.search_db = Some(std::sync::Arc::new(search_db));
                 drop(state);
                 log::info!("Bible database loaded from {}", db_path.display());
             } else {

@@ -6,11 +6,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::events::{
-    AudioLevelPayload, TranscriptPayload, EVENT_AUDIO_LEVEL, EVENT_AUDIO_SOURCE_LOST,
-    EVENT_AUDIO_SOURCE_RECOVERED, EVENT_TRANSCRIPT_FINAL, EVENT_TRANSCRIPT_PARTIAL,
-};
+use crate::events::{AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED};
 use crate::state::AppState;
+use crate::ui_updates;
 
 /// Epoch milliseconds — the shared clock for `[LAT]` latency marks. The
 /// frontend logs `Date.now()` through the `ui_mark` command, so backend and
@@ -434,10 +432,7 @@ pub async fn start_transcription(
                             let _ = fan_app.emit(EVENT_AUDIO_SOURCE_LOST, ());
                             announced_lost = true;
                             // Drop level meter to zero so UI reflects the gap.
-                            let _ = fan_app.emit(
-                                EVENT_AUDIO_LEVEL,
-                                AudioLevelPayload { rms: 0.0, peak: 0.0 },
-                            );
+                            ui_updates::send_silence(&fan_app);
                         }
                         std::thread::sleep(Duration::from_millis(750));
                         continue 'outer;
@@ -469,10 +464,7 @@ pub async fn start_transcription(
                         );
                         if !announced_lost {
                             let _ = fan_app.emit(EVENT_AUDIO_SOURCE_LOST, ());
-                            let _ = fan_app.emit(
-                                EVENT_AUDIO_LEVEL,
-                                AudioLevelPayload { rms: 0.0, peak: 0.0 },
-                            );
+                            ui_updates::send_silence(&fan_app);
                             announced_lost = true;
                         }
                         break; // drop `capture`, outer loop rebuilds
@@ -493,12 +485,11 @@ pub async fn start_transcription(
                             last_frame_at = Instant::now();
                             frame_count += 1;
 
-                            // (a) Compute audio levels at ~15 Hz
-                            //     At 16 kHz with ~1024-sample frames, every 4th frame is ~15 Hz.
+                            // (a) Compute the audio level on every 4th frame.
                             if frame_count % 4 == 0 {
                                 let level = rhema_audio::meter::compute_level(&frame.samples);
-                                let _ = fan_app.emit(
-                                    EVENT_AUDIO_LEVEL,
+                                ui_updates::send_level(
+                                    &fan_app,
                                     AudioLevelPayload {
                                         rms: level.rms,
                                         peak: level.peak,
@@ -641,14 +632,7 @@ pub async fn start_transcription(
                     if !transcript.is_empty() {
                         let t0 = std::time::Instant::now();
                         log::info!("[LAT] partial t={} {:?}", epoch_ms(), truncate_safe(&transcript, 60));
-                        let _ = event_app.emit(
-                            EVENT_TRANSCRIPT_PARTIAL,
-                            TranscriptPayload {
-                                text: transcript.clone(),
-                                is_final: false,
-                                confidence: 0.0,
-                            },
-                        );
+                        ui_updates::send_partial(&event_app, transcript.clone());
 
                         // Check for translation commands on partials too (cheap string matching)
                         // This makes translation switching feel instant without waiting for speech_final
@@ -677,14 +661,7 @@ pub async fn start_transcription(
                         log::info!("[LAT] final t={} {:?}", epoch_ms(), truncate_safe(&transcript, 60));
                         // Emit as permanent transcript segment IMMEDIATELY
                         // (never blocked by detection work)
-                        let _ = event_app.emit(
-                            EVENT_TRANSCRIPT_FINAL,
-                            TranscriptPayload {
-                                text: transcript.clone(),
-                                is_final: true,
-                                confidence,
-                            },
-                        );
+                        ui_updates::send_final(&event_app, transcript.clone(), confidence);
 
                         // Check for translation commands (cheap, <1ms, stays inline)
                         check_translation_command(&event_app, &transcript);
@@ -996,8 +973,8 @@ fn ml_verse_index(app: &AppHandle) -> Option<&'static rhema_detection::Malayalam
     let t0 = std::time::Instant::now();
     let verses = {
         let managed: State<'_, Mutex<AppState>> = app.state();
-        let app_state = managed.lock().ok()?;
-        let db = app_state.bible_db.as_ref()?;
+        // Reads the whole Bible: not while holding the lock the window needs.
+        let db = managed.lock().ok()?.search_db.clone()?;
         let ts = db.list_translations().ok()?;
         let tid = ts
             .iter()
@@ -1112,9 +1089,9 @@ fn run_semantic_detection(app: &AppHandle, transcript: &str) {
             log::error!("Failed to lock AppState for FTS5");
             return;
         };
-        app_state.bible_db.as_ref().and_then(|db| {
-            db.search_verses_bm25(transcript, 10).ok()
-        })
+        let db = app_state.search_db.clone();
+        drop(app_state);
+        db.and_then(|db| db.search_verses_bm25(transcript, 10).ok())
     };
 
     let Some(fts) = fts_results else {

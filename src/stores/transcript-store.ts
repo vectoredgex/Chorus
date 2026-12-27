@@ -3,6 +3,9 @@ import type { TranscriptSegment } from "@/types"
 
 type ConnectionStatus = "disconnected" | "connecting" | "connected" | "error"
 
+/** Older sentences leave the list, so a long service doesn't slow the window. */
+const MAX_SEGMENTS = 200
+
 interface TranscriptState {
   segments: TranscriptSegment[]
   currentPartial: string
@@ -24,7 +27,7 @@ export const useTranscriptStore = create<TranscriptState>((set) => ({
 
   addSegment: (segment) =>
     set((state) => ({
-      segments: [...state.segments, segment],
+      segments: [...state.segments.slice(1 - MAX_SEGMENTS), segment],
       currentPartial: "",
     })),
   setPartial: (currentPartial) => set({ currentPartial }),

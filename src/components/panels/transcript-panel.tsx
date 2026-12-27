@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
+import { memo, useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { PanelHeader } from "@/components/ui/panel-header"
-import { LevelMeter } from "@/components/ui/level-meter"
+import { LiveLevelMeter } from "@/components/ui/level-meter"
 import { Button } from "@/components/ui/button"
 import { ApiKeyPrompt } from "@/components/ui/api-key-prompt"
 import { MicIcon, MicOffIcon } from "lucide-react"
@@ -17,18 +17,26 @@ import { useTranscription } from "@/hooks/use-transcription"
 import { bibleActions } from "@/hooks/use-bible"
 import { presentVerse } from "@/hooks/use-broadcast"
 import { mark, observeLongTasks } from "@/lib/latency-marks"
+import { reportShown } from "@/lib/report-shown"
 import { pickAutoPresentTarget } from "@/lib/auto-present-target"
 import type { DetectionResult, ReadingAdvance } from "@/types"
 
-/**
- * Leaf component that subscribes to the audio level only. Isolated so the
- * high-frequency `audio_level` tick (many times per second during recording)
- * does NOT re-render the transcript list, connection dot, or button subtree.
- */
-function AudioLevelMeter() {
-  const rms = useAudioStore((s) => s.level.rms)
-  return <LevelMeter level={rms} bars={6} />
-}
+/** One finished sentence. Older ones are dimmer. */
+const SegmentLine = memo(function SegmentLine({
+  text,
+  opacity,
+}: {
+  text: string
+  opacity: string
+}) {
+  return (
+    <p
+      className={`text-sm leading-relaxed transition-colors duration-300 ${opacity}`}
+    >
+      {text}
+    </p>
+  )
+})
 
 /**
  * Leaf component that subscribes to `currentPartial`. Partials update per audio tick.
@@ -70,6 +78,7 @@ export function TranscriptPanel() {
 
   useTauriEvent<{ rms: number; peak: number }>("audio_level", (payload) => {
     useAudioStore.getState().setLevel(payload)
+    reportShown("level")
   })
 
   // Listen for voice translation commands: "read in NIV", "switch to ESV"
@@ -251,7 +260,7 @@ export function TranscriptPanel() {
               title={connectionStatus}
             />
           )}
-          <AudioLevelMeter />
+          <LiveLevelMeter bars={6} />
         </div>
       </PanelHeader>
 
@@ -278,12 +287,7 @@ export function TranscriptPanel() {
                     ? "text-foreground/40"
                     : "text-foreground/25"
             return (
-              <p
-                key={seg.id}
-                className={`text-sm leading-relaxed transition-colors duration-300 ${opacity}`}
-              >
-                {seg.text}
-              </p>
+              <SegmentLine key={seg.id} text={seg.text} opacity={opacity} />
             )
           })}
 

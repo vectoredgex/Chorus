@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 /// List the family names of all fonts installed on this system, sorted
 /// case-insensitively. Enumeration is expensive (~100ms+), so the result is
 /// computed once and cached for the lifetime of the process.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_system_fonts() -> Vec<String> {
     static FONTS: OnceLock<Vec<String>> = OnceLock::new();
     FONTS.get_or_init(enumerate_system_fonts).clone()

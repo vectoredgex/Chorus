@@ -1,17 +1,16 @@
 import { useState } from "react"
-import { LevelMeter } from "@/components/ui/level-meter"
+import { LiveLevelMeter } from "@/components/ui/level-meter"
 import { LiveIndicator } from "@/components/ui/live-indicator"
 import { MicIcon, PaletteIcon, CastIcon, SunIcon, MoonIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsDialog } from "@/components/settings-dialog"
 import { ThemeDesigner } from "@/components/broadcast/theme-designer"
 import { BroadcastOutputsDialog } from "@/components/broadcast/broadcast-outputs-dialog"
-import { useAudioStore, useTranscriptStore, useBroadcastStore } from "@/stores"
+import { useTranscriptStore, useBroadcastStore } from "@/stores"
 import { useTheme } from "@/components/theme-provider"
 
 export function TransportBar() {
   const { theme, setTheme } = useTheme()
-  const audioLevel = useAudioStore((s) => s.level)
   const isTranscribing = useTranscriptStore((s) => s.isTranscribing)
   const [broadcastOpen, setBroadcastOpen] = useState(false)
 
@@ -31,7 +30,7 @@ export function TransportBar() {
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2">
           <MicIcon className="size-3.5 text-muted-foreground" />
-          <LevelMeter level={audioLevel.rms} bars={4} />
+          <LiveLevelMeter bars={4} />
         </div>
         <LiveIndicator active={isTranscribing} />
         <Button

@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::events::{
-    AudioLevelPayload, AudioTestStoppedPayload, EVENT_AUDIO_LEVEL, EVENT_AUDIO_TEST_STOPPED,
+    AudioLevelPayload, AudioTestStoppedPayload, EVENT_AUDIO_TEST_STOPPED,
 };
 use crate::state::AppState;
+use crate::ui_updates;
 use rhema_audio::{AudioConfig, AudioFrame, DeviceInfo};
 
 /// Hard ceiling on a single test run — the thread self-stops afterwards so a
@@ -17,7 +18,7 @@ use rhema_audio::{AudioConfig, AudioFrame, DeviceInfo};
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// List all available audio input devices.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_audio_devices(
     _state: State<'_, Mutex<AppState>>,
 ) -> Result<Vec<DeviceInfo>, String> {
@@ -117,8 +118,8 @@ pub fn start_audio_test(
                         // ~15 Hz at 16 kHz with ~1024-sample frames (as in stt.rs).
                         if frame_count % 4 == 0 {
                             let level = rhema_audio::meter::compute_level(&frame.samples);
-                            let _ = app.emit(
-                                EVENT_AUDIO_LEVEL,
+                            ui_updates::send_level(
+                                &app,
                                 AudioLevelPayload {
                                     rms: level.rms,
                                     peak: level.peak,
@@ -133,10 +134,7 @@ pub fn start_audio_test(
 
             capture.stop();
             thread_active.store(false, Ordering::SeqCst);
-            let _ = app.emit(
-                EVENT_AUDIO_LEVEL,
-                AudioLevelPayload { rms: 0.0, peak: 0.0 },
-            );
+            ui_updates::send_silence(&app);
             let _ = app.emit(
                 EVENT_AUDIO_TEST_STOPPED,
                 AudioTestStoppedPayload {

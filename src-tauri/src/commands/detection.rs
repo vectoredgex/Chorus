@@ -90,7 +90,7 @@ pub fn to_result(state: &AppState, merged: &MergedDetection) -> DetectionResult 
 }
 
 /// Run the detection pipeline on a piece of transcript text
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detect_verses(
     state: State<'_, Mutex<AppState>>,
     pipeline_state: State<'_, Mutex<DetectionPipeline>>,
@@ -109,13 +109,13 @@ pub fn detect_verses(
 /// backend log so `[LAT]` timelines can be read from one file. `epoch_ms`
 /// is the webview's `Date.now()`; same machine, same clock as the backend's
 /// marks.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ui_mark(label: String, epoch_ms: f64) {
     log::info!("[LAT] ui {label} t={epoch_ms:.0}");
 }
 
 /// Check if semantic search is available
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detection_status(
     state: State<'_, Mutex<AppState>>,
     pipeline_state: State<'_, Mutex<DetectionPipeline>>,
@@ -157,7 +157,7 @@ pub struct SemanticSearchResult {
     pub sources: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn semantic_search(
     state: State<'_, Mutex<AppState>>,
     pipeline_state: State<'_, Mutex<DetectionPipeline>>,
@@ -188,13 +188,16 @@ pub fn semantic_search(
         pipeline.semantic_search(&query, depth)
     }; // Pipeline lock dropped
 
-    // Lock AppState for DB lookups only (fast)
-    let app_state = state.lock().map_err(|e| e.to_string())?;
+    // The reads below can take a while, so they don't hold AppState.
+    let (search_db, active_translation_id) = {
+        let app_state = state.lock().map_err(|e| e.to_string())?;
+        (app_state.search_db.clone(), app_state.active_translation_id)
+    };
 
     let vector_hits: Vec<(VerseKey, f64)> = vector_results
         .into_iter()
         .filter_map(|(verse_id, similarity)| {
-            let db = app_state.bible_db.as_ref()?;
+            let db = search_db.as_ref()?;
             let v = db.get_verse_by_id(verse_id).ok().flatten()?;
             Some((
                 VerseKey { book_number: v.book_number, chapter: v.chapter, verse: v.verse },
@@ -204,8 +207,7 @@ pub fn semantic_search(
         .collect();
 
     // FTS5 BM25 across all English translations
-    let fts_candidates: Vec<FtsCandidate> = app_state
-        .bible_db
+    let fts_candidates: Vec<FtsCandidate> = search_db
         .as_ref()
         .and_then(|db| db.search_verses_bm25(&query, depth).ok())
         .unwrap_or_default()
@@ -225,10 +227,10 @@ pub fn semantic_search(
         .into_iter()
         .enumerate()
         .filter_map(|(fts_rank, hit)| {
-            let db = app_state.bible_db.as_ref()?;
+            let db = search_db.as_ref()?;
             let v = db
                 .get_verse(
-                    translation_id.unwrap_or(app_state.active_translation_id),
+                    translation_id.unwrap_or(active_translation_id),
                     hit.key.book_number,
                     hit.key.chapter,
                     hit.key.verse,
