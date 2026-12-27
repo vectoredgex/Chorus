@@ -1,12 +1,14 @@
 #![expect(clippy::needless_pass_by_value, reason = "Tauri command extractors require pass-by-value")]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::events::{AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED};
+use crate::events::{
+    AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED, EVENT_STT_STOPPED,
+};
 use crate::state::AppState;
 use crate::ui_updates;
 
@@ -31,8 +33,18 @@ fn truncate_safe(s: &str, max_bytes: usize) -> &str {
     }
     &s[..end]
 }
+use rhema_audio::awake::KeepAwake;
 use rhema_audio::{AudioConfig, AudioFrame};
 use rhema_stt::{DeepgramClient, SttConfig, SttProvider, TranscriptEvent};
+
+/// How much sound can wait for the engine, in pieces of about 10 ms: half a
+/// minute, enough for the models to load without missing a word.
+const WAITING_SOUND: usize = 3_000;
+
+/// Held by the engine that is working. After Stop an engine may need a few
+/// seconds to finish its last phrase; the next Start waits for it here (its
+/// sound is kept) instead of loading the models a second time.
+static ENGINE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Start the full audio-capture-to-transcription pipeline.
 ///
@@ -53,16 +65,12 @@ pub async fn start_transcription(
     provider: Option<String>,
 ) -> Result<(), String> {
     // ── 1. Guard: already running? ──────────────────────────────────────
-    let (stt_active, audio_active, audio_test_active) = {
+    let audio_test_active = {
         let app_state = state.lock().map_err(|e| e.to_string())?;
         if app_state.stt_active.load(Ordering::Relaxed) {
             return Err("Transcription is already running".into());
         }
-        (
-            app_state.stt_active.clone(),
-            app_state.audio_active.clone(),
-            app_state.audio_test_active.clone(),
-        )
+        app_state.audio_test_active.clone()
     };
 
     // Get the Malayalam verse index ready while the models load.
@@ -367,11 +375,19 @@ pub async fn start_transcription(
         }
     };
 
-    stt_active.store(true, Ordering::SeqCst);
-    audio_active.store(true, Ordering::SeqCst);
+    let stt_provider: Arc<dyn SttProvider> = Arc::from(stt_provider);
+    let stt_active = {
+        let mut app_state = state.lock().map_err(|e| e.to_string())?;
+        if app_state.stt_active.load(Ordering::SeqCst) {
+            return Err("Transcription is already running".into());
+        }
+        app_state.stt_active = Arc::new(AtomicBool::new(true));
+        app_state.stt_provider = Some(stt_provider.clone());
+        app_state.stt_active.clone()
+    };
 
     // ── 3. Prepare channels ─────────────────────────────────────────────
-    let (audio_send_tx, audio_send_rx) = crossbeam_channel::bounded::<Vec<i16>>(64);
+    let (audio_send_tx, audio_send_rx) = crossbeam_channel::bounded::<Vec<i16>>(WAITING_SOUND);
 
     // ── 4. Spawn the audio-capture + fan-out thread ─────────────────────
     // cpal's `Stream` (inside `AudioCapture`) is !Send, so we must create
@@ -393,6 +409,8 @@ pub async fn start_transcription(
             let device_lost = Arc::new(AtomicBool::new(false));
             let mut frame_count: u64 = 0;
             let mut announced_lost = false;
+            let mut sound_lost: u64 = 0;
+            let _awake = KeepAwake::new();
 
             // Outer loop: rebuild `AudioCapture` whenever the device is lost
             // and reappears. Exits only when `fan_active` is cleared by
@@ -408,7 +426,7 @@ pub async fn start_transcription(
                     gain: gain_val,
                 };
 
-                let (audio_tx, audio_rx) = crossbeam_channel::bounded::<AudioFrame>(64);
+                let (audio_tx, audio_rx) = crossbeam_channel::bounded::<AudioFrame>(500);
                 device_lost.store(false, Ordering::SeqCst);
 
                 let capture = match rhema_audio::capture::start(
@@ -498,7 +516,14 @@ pub async fn start_transcription(
                             }
 
                             // (b) Forward all audio to STT provider
-                            let _ = audio_send_tx.try_send(frame.samples);
+                            if let Err(crossbeam_channel::TrySendError::Full(_)) =
+                                audio_send_tx.try_send(frame.samples)
+                            {
+                                if sound_lost % 500 == 0 {
+                                    log::warn!("[AUDIO] The speech engine is too far behind: losing sound");
+                                }
+                                sound_lost += 1;
+                            }
                         }
                         Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
@@ -516,7 +541,6 @@ pub async fn start_transcription(
         })
         .map_err(|e| {
             stt_active.store(false, Ordering::SeqCst);
-            audio_active.store(false, Ordering::SeqCst);
             format!("Failed to spawn audio fanout thread: {e}")
         })?;
 
@@ -527,12 +551,22 @@ pub async fn start_transcription(
     let provider_log_name = stt_provider.name().to_string();
 
     // Task A: run the STT provider (Deepgram WS+REST or Whisper local).
+    let conn_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = stt_provider.start(audio_send_rx, event_tx).await;
-        if let Err(e) = result {
+        let turn = ENGINE_TURN.lock().await;
+        let result = if conn_active.load(Ordering::SeqCst) {
+            stt_provider.start(audio_send_rx, event_tx).await
+        } else {
+            Ok(()) // Stopped while waiting for the engine before.
+        };
+        drop(turn);
+        if let Err(e) = &result {
             log::error!("[STT-{provider_log_name}] Provider failed: {e}");
         }
-        conn_active.store(false, Ordering::SeqCst);
+        // Still switched on: nobody pressed Stop, so the window must be told.
+        if conn_active.swap(false, Ordering::SeqCst) {
+            let _ = conn_app.emit(EVENT_STT_STOPPED, result.err().map(|e| e.to_string()));
+        }
         log::info!("[STT-{provider_log_name}] Provider task exited");
     });
 
@@ -544,12 +578,6 @@ pub async fn start_transcription(
     // Carries [`Heard`]: partials get instant direct-reference
     // detection; finals get the full pipeline.
     let (detect_tx, mut detect_rx) = tokio::sync::mpsc::channel::<Heard>(16);
-
-    // [DIAG] Counters so we can see whether transcripts are being dropped
-    // because the detection worker can't keep up. Logged every 25 sends
-    // alongside current queue depth.
-    let detect_sent = Arc::new(AtomicU64::new(0));
-    let detect_dropped = Arc::new(AtomicU64::new(0));
 
     // Spawn ONE detection worker that runs direct detection first, then the
     // FTS5 pass — sequentially. They used to run concurrently on the same
@@ -580,7 +608,7 @@ pub async fn start_transcription(
         while let Some(heard) = detect_rx.recv().await {
             let app_clone = det_app.clone();
             let early = early.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let done = tokio::task::spawn_blocking(move || {
                 let mut early = early.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (transcript, is_final, phrase) = match heard {
                     Heard::Text { transcript, is_final, phrase } => (transcript, is_final, phrase),
@@ -613,17 +641,19 @@ pub async fn start_transcription(
                 }
             })
             .await;
+            if let Err(e) = done {
+                log::error!("[DET] Looking for verses crashed on this text, starting afresh: {e}");
+                start_detection_afresh(&det_app);
+            }
         }
     });
-
-    let detect_sent_evt = detect_sent.clone();
-    let detect_dropped_evt = detect_dropped.clone();
 
     tauri::async_runtime::spawn(async move {
         // The phrase the partials and finals belong to (0: not numbered).
         let mut phrase = 0;
         while let Some(event) = event_rx.recv().await {
-            if !evt_active.load(Ordering::SeqCst) {
+            // An engine that failed has already switched itself off.
+            if !evt_active.load(Ordering::SeqCst) && !matches!(event, TranscriptEvent::Error(_)) {
                 break;
             }
 
@@ -666,27 +696,11 @@ pub async fn start_transcription(
                         // Check for translation commands (cheap, <1ms, stays inline)
                         check_translation_command(&event_app, &transcript);
 
-                        // Fire-and-forget: detection runs in background thread pool.
-                        // Event consumer proceeds immediately to next transcript.
-                        match detect_tx.try_send(Heard::Text { transcript: transcript.clone(), is_final: true, phrase }) {
-                            Ok(()) => {
-                                let n = detect_sent_evt.fetch_add(1, Ordering::Relaxed) + 1;
-                                if n % 25 == 0 {
-                                    let depth = detect_tx.max_capacity() - detect_tx.capacity();
-                                    let dropped = detect_dropped_evt.load(Ordering::Relaxed);
-                                    log::info!(
-                                        "[QUEUE] detect_tx sent={n} dropped={dropped} depth={depth}/{}",
-                                        detect_tx.max_capacity()
-                                    );
-                                }
-                            }
-                            Err(_) => {
-                                let d = detect_dropped_evt.fetch_add(1, Ordering::Relaxed) + 1;
-                                let sent = detect_sent_evt.load(Ordering::Relaxed);
-                                log::warn!(
-                                    "[QUEUE] detect_tx DROPPED (consumer behind) sent={sent} dropped={d}"
-                                );
-                            }
+                        // Finds the verses in the background. A finished sentence is
+                        // never left out: with a full queue this waits its turn.
+                        let heard = Heard::Text { transcript: transcript.clone(), is_final: true, phrase };
+                        if detect_tx.send(heard).await.is_err() {
+                            break;
                         }
 
                         log::debug!("[EVT] Final processed in {:?} ({:?})", t0.elapsed(), truncate_safe(&transcript, 40));
@@ -722,6 +736,22 @@ pub async fn start_transcription(
     });
 
     Ok(())
+}
+
+/// After a crash while looking for verses: what the crash left half done is
+/// replaced, so the next sentence is looked at as usual. Without this every
+/// lock it held would stay broken, and no verse would show until a restart.
+fn start_detection_afresh(app: &AppHandle) {
+    fn replace<T>(shared: &Mutex<T>, fresh: T) {
+        shared.clear_poison();
+        *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+    }
+    replace(app.state::<Mutex<rhema_detection::DirectDetector>>().inner(), rhema_detection::DirectDetector::new());
+    replace(app.state::<Mutex<rhema_detection::DetectionMerger>>().inner(), rhema_detection::DetectionMerger::new());
+    replace(app.state::<Mutex<rhema_detection::ReadingMode>>().inner(), rhema_detection::ReadingMode::new());
+    replace(&PARTIAL_CONFIRMER, rhema_detection::PartialConfirmer::new());
+    replace(&ML_QUOTES, rhema_detection::MalayalamQuotes::new());
+    app.state::<Mutex<AppState>>().clear_poison();
 }
 
 /// What the detection worker is given.
@@ -913,12 +943,12 @@ fn emit_direct(
 
     // Backstop for issue #141: the detector validates against union-max verse
     // counts across all translations, so a verse can still be missing from
-    // the *active* translation. Never emit a detection with no text.
+    // the *active* translation and the KJV. Never emit a detection with no text.
     if app_state.bible_db.is_some() {
         results.retain(|r| {
             if r.verse_text.is_empty() {
                 log::warn!(
-                    "[DET-DIRECT] Dropping {} — verse not found in active translation",
+                    "[DET-DIRECT] Dropping {} — verse not found in this Bible or the KJV",
                     r.verse_ref
                 );
                 false
@@ -1452,7 +1482,7 @@ fn check_translation_command(app: &AppHandle, transcript: &str) {
 pub fn stop_transcription(
     state: State<'_, Mutex<AppState>>,
 ) -> Result<(), String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
+    let mut app_state = state.lock().map_err(|e| e.to_string())?;
 
     if !app_state.stt_active.load(Ordering::Relaxed) {
         return Err("Transcription is not running".into());
@@ -1460,7 +1490,9 @@ pub fn stop_transcription(
 
     // Setting these flags causes the background threads/tasks to exit.
     app_state.stt_active.store(false, Ordering::SeqCst);
-    app_state.audio_active.store(false, Ordering::SeqCst);
+    if let Some(provider) = app_state.stt_provider.take() {
+        provider.stop();
+    }
 
     log::info!("Transcription stop requested");
     Ok(())

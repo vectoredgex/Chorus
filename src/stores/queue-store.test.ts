@@ -97,3 +97,34 @@ describe("backfillText", () => {
     expect(useQueueStore.getState().items[0].verse.text).toBe("")
   })
 })
+
+describe("the marked item", () => {
+  const marked = () => {
+    const { items, activeIndex } = useQueueStore.getState()
+    return activeIndex === null ? null : items[activeIndex].id
+  }
+
+  beforeEach(() => {
+    for (const [id, verse] of [["a", 1], ["b", 2], ["c", 3]] as const) {
+      useQueueStore.getState().addItem(makeItem({ id }, { verse }))
+    }
+    // The list is c, b, a.
+    useQueueStore.getState().setActive(1)
+  })
+
+  it("stays the same verse when others come, go and move", () => {
+    const queue = useQueueStore.getState()
+    queue.addItem(makeItem({ id: "d" }, { verse: 4 }))
+    expect(marked()).toBe("b")
+    queue.removeItem("d")
+    queue.removeItem("a")
+    expect(marked()).toBe("b")
+    queue.reorderItems(0, 1)
+    expect(marked()).toBe("b")
+  })
+
+  it("is none once that verse is removed", () => {
+    useQueueStore.getState().removeItem("b")
+    expect(useQueueStore.getState().activeIndex).toBeNull()
+  })
+})

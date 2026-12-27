@@ -103,3 +103,16 @@ opt-level = 3
 
 [profile.dev.package.rhema-detection]
 opt-level = 3
+
+# Handling sound, writing down speech and reading the Bible, all day long.
+[profile.dev.package.rhema-audio]
+opt-level = 3
+
+[profile.dev.package.rhema-stt]
+opt-level = 3
+
+[profile.dev.package.rhema-bible]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

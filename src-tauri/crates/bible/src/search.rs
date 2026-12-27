@@ -76,7 +76,9 @@ fn build_phrase_query(input: &str) -> String {
 }
 
 /// AND query with stop words removed — all significant words must be present.
-/// `"be doers of the word"` → `doers word` (finds James 1:22).
+/// `"be doers of the word"` → `"doers" "word"*` (finds James 1:22). The last
+/// word may still be being typed, so its beginning is enough. Quoted, because a
+/// bare `God's` or `not` is a syntax error to `SQLite`.
 /// Capped at 12 terms to prevent expensive queries on long text.
 fn build_and_query(input: &str) -> String {
     let tokens: Vec<String> = input
@@ -84,11 +86,12 @@ fn build_and_query(input: &str) -> String {
         .map(clean_word)
         .filter(|w| w.len() >= 2 && !is_stop_word(w))
         .take(12)
+        .map(|w| format!("\"{w}\""))
         .collect();
     if tokens.is_empty() {
         return String::new();
     }
-    tokens.join(" ")
+    format!("{}*", tokens.join(" "))
 }
 
 /// OR query with stop words removed — any significant word matches.
@@ -344,7 +347,7 @@ mod tests {
     fn and_query_filters_stop_words() {
         assert_eq!(
             build_and_query("be doers of the word"),
-            "doers word"
+            "\"doers\" \"word\"*"
         );
     }
 
@@ -357,7 +360,7 @@ mod tests {
     fn and_query_keeps_significant_words() {
         assert_eq!(
             build_and_query("for God so loved the world"),
-            "God loved world"
+            "\"God\" \"loved\" \"world\"*"
         );
     }
 
@@ -396,7 +399,7 @@ mod tests {
         // meaning without it.
         assert_eq!(
             build_and_query("do not be afraid"),
-            "not afraid"
+            "\"not\" \"afraid\"*"
         );
     }
 
@@ -404,11 +407,11 @@ mod tests {
     fn and_query_keeps_modals_and_quantifiers() {
         assert_eq!(
             build_and_query("thou shalt not kill"),
-            "thou shalt not kill"
+            "\"thou\" \"shalt\" \"not\" \"kill\"*"
         );
         assert_eq!(
             build_and_query("for all have sinned"),
-            "all sinned"
+            "\"all\" \"sinned\"*"
         );
     }
 
@@ -416,7 +419,7 @@ mod tests {
     fn and_query_keeps_question_words() {
         assert_eq!(
             build_and_query("who is my neighbour"),
-            "who neighbour"
+            "\"who\" \"neighbour\"*"
         );
     }
 
@@ -479,6 +482,23 @@ mod tests {
             );
         }
         assert_eq!((results[0].book_number, results[0].chapter, results[0].verse), (43, 3, 16));
+    }
+
+    #[test]
+    fn search_takes_whatever_is_typed() {
+        let db = test_db();
+        let found = |q: &str| -> Vec<i32> {
+            db.search_verses_bm25(q, 10)
+                .unwrap_or_else(|e| panic!("{q}: {e}"))
+                .iter()
+                .map(|r| r.verse)
+                .collect()
+        };
+        assert_eq!(found("God's world"), found("world"));
+        assert_eq!(found("only begotten so"), vec![16], "the last word is half typed");
+        for odd in ["God AND", "NOT", "world OR", "NEAR(", "\"", "'", "world*", "(world", "col:world", "-world"] {
+            let _ = found(odd);
+        }
     }
 
     #[test]

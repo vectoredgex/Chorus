@@ -72,7 +72,9 @@ export async function presentVerse(
       chapter: verse.chapter,
       verse: verse.verse,
     })
-    verseToPresent = fullVerse ?? verse
+    // Not in this Bible: whatever text came along is from another one, so let
+    // resolveBilingual find it and name the Bible it is from.
+    verseToPresent = fullVerse ?? { ...verse, text: "" }
   } catch (e) {
     console.warn("[broadcast] get_verse refetch failed, using cached verse:", e)
   }
@@ -92,6 +94,10 @@ export async function presentVerse(
 
   // A verse the NIV leaves out has no text of its own; `top` is then the KJV one.
   if (!verseToPresent.text?.trim()) verseToPresent = top
+  if (!verseToPresent.text?.trim() && verse.text?.trim()) {
+    verseToPresent = verse
+    render.segments[0] = { ...render.segments[0], text: verse.text }
+  }
 
   // Never present a verse with no text (e.g. a citation that doesn't exist
   // in the active translation) — keep whatever is currently live instead.

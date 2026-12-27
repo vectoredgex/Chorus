@@ -8,6 +8,7 @@ use crossbeam_channel::Sender;
 
 use crate::device::{self, Source};
 use crate::error::AudioError;
+use crate::resample::Resampler;
 use crate::types::{AudioConfig, AudioFrame};
 
 /// Holds a live audio capture stream.
@@ -59,7 +60,6 @@ impl AudioCapture {
 /// the laptop mic. With `device_id` unset (`None` or empty) the system default
 /// is used as before. An id made by [`Source`] for an output records what the
 /// computer is playing (Windows only).
-#[expect(clippy::too_many_lines, reason = "audio setup is inherently sequential with many format branches")]
 #[expect(clippy::needless_pass_by_value, reason = "config fields are read and sender is cloned into closures")]
 pub fn start(
     config: AudioConfig,
@@ -109,79 +109,50 @@ pub fn start(
         }
     };
 
+    let mut converter = Converter::new(
+        source_channels,
+        mixed_channels,
+        source_sample_rate,
+        target_sample_rate,
+        gain,
+    );
+    let mut send = move |samples: &mut dyn Iterator<Item = f32>| {
+        let samples = converter.convert(samples);
+        if samples.is_empty() {
+            return;
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "milliseconds since 1970 fit in u64")]
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        // Never wait here: this is the sound card's own thread.
+        let _ = sender.try_send(AudioFrame { samples, timestamp_ms });
+    };
+
     let stream = match sample_format {
-        SampleFormat::I16 => {
-            let sender = sender.clone();
-            device.build_input_stream(
-                &stream_config,
-                move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    process_and_send(
-                        data,
-                        source_channels,
-                        mixed_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
-                },
-                make_err_fn(),
-                None,
-            )
-        }
-        SampleFormat::F32 => {
-            let sender = sender.clone();
-            device.build_input_stream(
-                &stream_config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    // Convert f32 -> i16
-                    #[expect(clippy::cast_possible_truncation, reason = "clamped f32 to i16 range is intentional for audio conversion")]
-                    let i16_data: Vec<i16> = data
-                        .iter()
-                        .map(|&s| {
-                            let clamped = s.clamp(-1.0, 1.0);
-                            (clamped * f32::from(i16::MAX)) as i16
-                        })
-                        .collect();
-                    process_and_send(
-                        &i16_data,
-                        source_channels,
-                        mixed_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
-                },
-                make_err_fn(),
-                None,
-            )
-        }
-        SampleFormat::U16 => {
-            let sender = sender.clone();
-            device.build_input_stream(
-                &stream_config,
-                move |data: &[u16], _: &cpal::InputCallbackInfo| {
-                    // Convert u16 -> i16 (u16 midpoint is 32768)
-                    #[expect(clippy::cast_possible_truncation, reason = "u16-to-i16 offset conversion is intentional for audio")]
-                    let i16_data: Vec<i16> = data
-                        .iter()
-                        .map(|&s| (i32::from(s) - 32768) as i16)
-                        .collect();
-                    process_and_send(
-                        &i16_data,
-                        source_channels,
-                        mixed_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
-                },
-                make_err_fn(),
-                None,
-            )
-        }
+        SampleFormat::I16 => device.build_input_stream(
+            &stream_config,
+            move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                send(&mut data.iter().map(|&s| f32::from(s) / 32_768.0));
+            },
+            make_err_fn(),
+            None,
+        ),
+        SampleFormat::F32 => device.build_input_stream(
+            &stream_config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| send(&mut data.iter().copied()),
+            make_err_fn(),
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &stream_config,
+            move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                send(&mut data.iter().map(|&s| (f32::from(s) - 32_768.0) / 32_768.0));
+            },
+            make_err_fn(),
+            None,
+        ),
         _ => {
             return Err(AudioError::StreamError(format!(
                 "Unsupported sample format: {sample_format:?}"
@@ -287,95 +258,50 @@ fn play_silence(device: &Device, config: &StreamConfig, format: SampleFormat) ->
     }
 }
 
-/// Downmix to mono, apply gain, resample to target rate, and send as `AudioFrame`.
-#[expect(clippy::cast_possible_truncation, reason = "audio sample conversions are intentionally truncating")]
-#[expect(clippy::cast_possible_wrap, reason = "channel count fits in i32")]
-fn process_and_send(
-    samples: &[i16],
-    source_channels: usize,
-    mixed_channels: usize,
-    source_rate: u32,
-    target_rate: u32,
+/// Turns a device's sound into mono 16-bit sound at the rate the engines take.
+struct Converter {
+    channels: usize,
+    /// How many of the channels carry sound.
+    mixed: usize,
     gain: f32,
-    sender: &Sender<AudioFrame>,
-) {
-    if samples.is_empty() {
-        return;
-    }
-
-    // Step 1: Downmix to mono by averaging the channels that carry sound
-    let mono: Vec<i16> = samples
-        .chunks(source_channels)
-        .map(|frame| {
-            let sum: i32 = frame
-                .iter()
-                .take(mixed_channels)
-                .map(|&s| i32::from(s))
-                .sum();
-            (sum / mixed_channels as i32) as i16
-        })
-        .collect();
-
-    // Step 2: Apply gain
-    let gained: Vec<i16> = mono
-        .iter()
-        .map(|&s| {
-            let amplified = (f32::from(s) * gain) as i32;
-            amplified.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-        })
-        .collect();
-
-    // Step 3: Resample to target rate (simple linear interpolation)
-    let resampled = if source_rate == target_rate {
-        gained
-    } else {
-        resample(&gained, source_rate, target_rate)
-    };
-
-    let timestamp_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-
-    let frame = AudioFrame {
-        samples: resampled,
-        timestamp_ms,
-    };
-
-    // Best-effort send; if the receiver is gone, just drop the frame.
-    let _ = sender.try_send(frame);
+    /// `None` when the device already has the right rate.
+    resampler: Option<Resampler>,
+    /// Samples of a frame whose other channels have not arrived yet.
+    partial_frame: Vec<f32>,
 }
 
-/// Simple linear-interpolation resampler.
-#[expect(clippy::cast_possible_truncation, reason = "resampling math intentionally truncates to i16/usize")]
-#[expect(clippy::cast_precision_loss, reason = "sample indices and rates fit comfortably in f64")]
-#[expect(clippy::cast_sign_loss, reason = "output_len is always non-negative")]
-fn resample(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
-    if input.is_empty() {
-        return Vec::new();
+impl Converter {
+    fn new(channels: usize, mixed: usize, from_rate: u32, to_rate: u32, gain: f32) -> Self {
+        Self {
+            channels: channels.max(1),
+            mixed: mixed.max(1),
+            gain,
+            resampler: (from_rate != to_rate).then(|| Resampler::new(from_rate, to_rate)),
+            partial_frame: Vec::new(),
+        }
     }
 
-    let ratio = f64::from(from_rate) / f64::from(to_rate);
-    let output_len = ((input.len() as f64) / ratio).ceil() as usize;
-    let mut output = Vec::with_capacity(output_len);
-
-    for i in 0..output_len {
-        let src_pos = i as f64 * ratio;
-        let idx = src_pos as usize;
-        let frac = src_pos - idx as f64;
-
-        let sample = if idx + 1 < input.len() {
-            let a = f64::from(input[idx]);
-            let b = f64::from(input[idx + 1]);
-            (a + (b - a) * frac) as i16
-        } else {
-            input[input.len() - 1]
+    #[expect(clippy::cast_precision_loss, reason = "a handful of channels")]
+    #[expect(clippy::cast_possible_truncation, reason = "clamped to the 16-bit range")]
+    fn convert(&mut self, samples: &mut dyn Iterator<Item = f32>) -> Vec<i16> {
+        let mut mono = Vec::new();
+        for sample in samples {
+            self.partial_frame.push(sample);
+            if self.partial_frame.len() == self.channels {
+                let sum: f32 = self.partial_frame.iter().take(self.mixed).sum();
+                mono.push(sum / self.mixed as f32 * self.gain);
+                self.partial_frame.clear();
+            }
+        }
+        let sound = match &mut self.resampler {
+            Some(r) => r.process(&mono),
+            None => mono,
         };
-
-        output.push(sample);
+        sound
+            .into_iter()
+            .map(|s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+            .collect()
     }
-
-    output
 }
 
 #[cfg(test)]
@@ -384,9 +310,24 @@ mod tests {
 
     #[test]
     fn surround_output_keeps_the_front_channels_at_full_volume() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let surround = [1000, 3000, 0, 0, 0, 0];
-        process_and_send(&surround, 6, 2, 16_000, 16_000, 1.0, &tx);
-        assert_eq!(rx.recv().unwrap().samples, vec![2000]);
+        let mut c = Converter::new(6, 2, 16_000, 16_000, 1.0);
+        let surround = [1000.0, 3000.0, 0.0, 0.0, 0.0, 0.0].map(|s| s / 32_768.0);
+        assert_eq!(c.convert(&mut surround.into_iter()), vec![2000]);
+    }
+
+    #[test]
+    fn too_much_gain_clips_instead_of_wrapping() {
+        let mut c = Converter::new(1, 1, 16_000, 16_000, 2.0);
+        assert_eq!(c.convert(&mut [0.9, -0.9, 0.25].into_iter()), vec![32_767, -32_768, 16_384]);
+    }
+
+    #[test]
+    fn ten_milliseconds_in_give_ten_milliseconds_out() {
+        let mut c = Converter::new(2, 2, 48_000, 16_000, 1.0);
+        let piece = [0.5_f32; 960];
+        let _ = c.convert(&mut piece.into_iter());
+        let out = c.convert(&mut piece.into_iter());
+        assert_eq!(out.len(), 160);
+        assert!(out.iter().all(|&s| (16_350..=16_420).contains(&s)), "{out:?}");
     }
 }

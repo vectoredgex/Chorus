@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -9,17 +8,23 @@ use crate::direct::parser::parse_spoken_number;
 /// Context is maintained for ~3 minutes. Verses stay loaded for re-activation.
 const READING_MODE_TIMEOUT_MS: u128 = 180_000;
 
-/// Minimum word overlap ratio to consider a transcript matching a verse.
-const MIN_WORD_OVERLAP: f64 = 0.40;
+/// How much of a verse must have been read out, in order, before the screen
+/// moves on to it (see [`read_out`]).
+const MIN_READ_SHARE: f64 = 0.28;
+/// This many words read out in order are enough, however long the verse is.
+const ENOUGH_WORDS: f64 = 8.0;
+/// Fewer than this never are, unless the verse is shorter.
+const FEWEST_WORDS: f64 = 3.0;
+/// How many of the latest words are compared. The longest verse has 90.
+const RECENT_WORDS: usize = 90;
 
 /// A verse loaded for reading mode tracking.
 #[derive(Debug, Clone)]
 struct LoadedVerse {
     verse_number: i32,
     text: String,
-    /// Pre-computed lowercase word set for fast matching.
-    words: HashSet<String>,
-    word_count: usize,
+    /// Its words as [`spoken_words`] gives them.
+    words: Vec<String>,
 }
 
 /// Result when reading mode advances to a new verse.
@@ -61,8 +66,8 @@ enum BareNumberContext {
 /// expected verse text to auto-advance through a passage.
 ///
 /// Activated when direct detection catches a verse reference. Pre-loads
-/// the remaining verses in the chapter. On each transcript, compares
-/// word overlap against the current and next verse to detect advancement.
+/// the remaining verses in the chapter. On each transcript, looks for the
+/// words of the next verses being read out in order.
 pub struct ReadingMode {
     active: bool,
     book_number: i32,
@@ -74,8 +79,8 @@ pub struct ReadingMode {
     verses: Vec<LoadedVerse>,
     /// Last time a verse match was found.
     last_match_time: Instant,
-    /// Accumulated transcript text since last advance (for multi-fragment matching).
-    accumulated_text: String,
+    /// The latest words said since the last advance.
+    recent: Vec<String>,
     /// Context for interpreting the next bare number
     bare_number_context: BareNumberContext,
 }
@@ -91,7 +96,7 @@ impl ReadingMode {
             current_index: 0,
             verses: Vec::new(),
             last_match_time: Instant::now(),
-            accumulated_text: String::new(),
+            recent: Vec::new(),
             bare_number_context: BareNumberContext::None,
         }
     }
@@ -112,13 +117,11 @@ impl ReadingMode {
         let loaded: Vec<LoadedVerse> = verses
             .into_iter()
             .map(|(v, text)| {
-                let words = text_to_word_set(&text);
-                let word_count = words.len();
+                let words = spoken_words(&text);
                 LoadedVerse {
                     verse_number: v,
                     text,
                     words,
-                    word_count,
                 }
             })
             .collect();
@@ -146,7 +149,7 @@ impl ReadingMode {
         self.current_index = start_index;
         self.verses = loaded;
         self.last_match_time = Instant::now();
-        self.accumulated_text.clear();
+        self.recent.clear();
     }
 
     /// Check if reading mode is currently active.
@@ -208,7 +211,7 @@ impl ReadingMode {
         }
         self.active = false;
         self.verses.clear();
-        self.accumulated_text.clear();
+        self.recent.clear();
     }
 
     /// Check if the transcript contains a chapter navigation command.
@@ -372,65 +375,37 @@ impl ReadingMode {
             return None;
         }
 
-        // Accumulate text for multi-fragment matching
-        if !self.accumulated_text.is_empty() {
-            self.accumulated_text.push(' ');
+        let newest = spoken_words(text);
+        if newest.is_empty() {
+            return None;
         }
-        self.accumulated_text.push_str(text);
+        let excess = (self.recent.len() + newest.len()).saturating_sub(RECENT_WORDS);
+        self.recent.drain(..excess.min(self.recent.len()));
+        let newest_from = self.recent.len();
+        self.recent.extend(newest);
 
-        // [DIAG] Watch accumulated_text growth — only cleared on advance_to,
-        // so if matches never trigger, this grows until timeout pauses us.
-        if self.accumulated_text.len() > 4096 {
-            log::warn!(
-                "[READING] accumulated_text large: {} bytes (no advance since last clear)",
-                self.accumulated_text.len(),
-            );
+        // Neighbouring verses can be alike ("And the sons of ..."), so the
+        // reader has moved on only where the next one fits better.
+        let current = self
+            .verses
+            .get(self.current_index)
+            .map_or(Match::default(), |v| read_out(&self.recent, newest_from, &v.words));
+        // The next verse, or the one after it if the reader skipped one.
+        let next = (self.current_index + 1..self.verses.len())
+            .take(2)
+            .map(|i| (i, read_out(&self.recent, newest_from, &self.verses[i].words)))
+            .filter(|(i, m)| m.is_enough(self.verses[*i].words.len()) && m.score > current.score)
+            .reduce(|a, b| if b.1.score > a.1.score { b } else { a });
+        if let Some((index, found)) = next {
+            // What came after it may be the start of the verse that follows.
+            let rest = self.recent.split_off(found.end);
+            let advance = self.advance_to(index);
+            self.recent = rest;
+            return advance;
         }
-
-        let transcript_words = text_to_word_set(&self.accumulated_text);
-
-        // Check current verse
-        if let Some(current) = self.verses.get(self.current_index) {
-            let overlap = word_overlap(&transcript_words, &current.words, current.word_count);
-            if overlap >= MIN_WORD_OVERLAP {
-                // Matched current verse — now check if we should advance to next
-                let next_idx = self.current_index + 1;
-                if next_idx < self.verses.len() {
-                    let next = &self.verses[next_idx];
-                    let next_overlap = word_overlap(&transcript_words, &next.words, next.word_count);
-
-                    // If transcript also matches next verse, advance
-                    if next_overlap >= MIN_WORD_OVERLAP {
-                        return self.advance_to(next_idx);
-                    }
-                }
-
-                // Still on current verse, reset match timer
-                self.last_match_time = Instant::now();
-                return None;
-            }
+        if self.verses.get(self.current_index).is_some_and(|v| current.is_enough(v.words.len())) {
+            self.last_match_time = Instant::now();
         }
-
-        // Check next verse (speaker may have moved ahead without us catching current)
-        let next_idx = self.current_index + 1;
-        if next_idx < self.verses.len() {
-            let next = &self.verses[next_idx];
-            let overlap = word_overlap(&transcript_words, &next.words, next.word_count);
-            if overlap >= MIN_WORD_OVERLAP {
-                return self.advance_to(next_idx);
-            }
-        }
-
-        // Check verse after next (speaker may have skipped one)
-        let skip_idx = self.current_index + 2;
-        if skip_idx < self.verses.len() {
-            let skip = &self.verses[skip_idx];
-            let overlap = word_overlap(&transcript_words, &skip.words, skip.word_count);
-            if overlap >= MIN_WORD_OVERLAP {
-                return self.advance_to(skip_idx);
-            }
-        }
-
         None
     }
 
@@ -488,6 +463,10 @@ impl ReadingMode {
             .replace("verse verse ", "verse ")
             .replace("verses verses ", "verses ");
 
+        if let Some(index) = numbered_reading(&cleaned, &self.verses) {
+            return self.advance_to(index);
+        }
+
         // Try to extract a verse number from patterns like "verse N", "verse N."
         let verse_num = extract_verse_number(&cleaned)?;
 
@@ -510,7 +489,7 @@ impl ReadingMode {
 
         self.current_index = index;
         self.last_match_time = Instant::now();
-        self.accumulated_text.clear();
+        self.recent.clear();
 
         let reference = format!("{} {}:{verse_number}", self.book_name, self.chapter);
         log::info!("[READING] Advanced to: {reference}");
@@ -545,30 +524,43 @@ fn extract_verse_number(text: &str) -> Option<i32> {
     for keyword in &["verse ", "verses "] {
         if let Some(pos) = text.find(keyword) {
             let rest = &text[pos + keyword.len()..];
+            // "this verse one more time" names no verse.
+            if rest.starts_with("one more") {
+                return None;
+            }
             return parse_number_token(rest);
         }
     }
 
-    // Keep "first N" as a prefix-only match
-    if let Some(rest) = text.strip_prefix("first ") {
-        return parse_number_token(rest);
-    }
+    // "first five" is how "verse five" is often heard.
+    let text = text.strip_prefix("first ").unwrap_or(text);
 
-    // Check for two-number pattern: "5 2" or "five two" → should be chapter:verse
-    // Don't treat this as a bare verse number
-    if let Some((first_num, rest_after_first)) = parse_number_and_rest(text) {
-        let rest_trimmed = rest_after_first.trim_start();
-        // If there's another number after the first, this is likely "chapter verse"
-        if let Some((_second_num, _)) = parse_number_and_rest(rest_trimmed) {
-            log::debug!("[READING] Found two numbers '{} {}...' - deferring to chapter command handler",
-                first_num, rest_trimmed.split_whitespace().next().unwrap_or(""));
-            return None; // Let check_chapter_command handle it
-        }
-        // Single number - return it as verse
-        return Some(first_num);
-    }
+    // Only a number said on its own: "One day Jesus went ..." is no verse 1,
+    // and "5 2" is a chapter and verse, for check_chapter_command.
+    parse_number_and_rest(text)
+        .filter(|(n, rest)| (1..=176).contains(n) && !rest.contains(char::is_alphanumeric))
+        .map(|(n, _)| n)
+}
 
-    None
+/// The verse number said just before its own words are read: "seventeen, for
+/// God sent not his son". Told from "seventeen people came" by the first two
+/// words being those of that verse.
+fn numbered_reading(text: &str, verses: &[LoadedVerse]) -> Option<usize> {
+    let (number, rest) = parse_number_and_rest(text)?;
+    let said = spoken_words(rest);
+    verses.iter().position(|v| {
+        v.verse_number == number && said.len() >= 2 && v.words.len() >= 2 && said[..2] == v.words[..2]
+    })
+}
+
+/// Whether "chapter" at byte `pos` is ordinary talk rather than a place in the
+/// book: "in this chapter two things happen", "chapter two of my life".
+fn is_talk_about_a_chapter(text: &str, pos: usize, after_number: &str) -> bool {
+    let before = text[..pos].split_whitespace().next_back().unwrap_or("");
+    let mut after = after_number.split_whitespace();
+    let of_mine = after.next() == Some("of")
+        && matches!(after.next(), Some("my" | "our" | "your" | "his" | "her" | "their" | "life"));
+    of_mine || matches!(before, "this" | "that" | "a" | "one" | "every" | "each" | "whole" | "last")
 }
 
 /// Parse a number (digit or spoken word) from the start of `text`.
@@ -602,7 +594,9 @@ fn extract_chapter_and_verse(text: &str) -> Option<(i32, Option<i32>)> {
     if let Some(pos) = text.find("chapter ") {
         let rest = &text[pos + "chapter ".len()..];
         log::debug!("[EXTRACT] Found 'chapter', rest: {:?}", rest);
-        if let Some((chapter, rest_after_chapter)) = parse_number_and_rest(rest) {
+        if let Some((chapter, rest_after_chapter)) = parse_number_and_rest(rest)
+            .filter(|(_, after)| !is_talk_about_a_chapter(text, pos, after))
+        {
             log::debug!("[EXTRACT] Parsed chapter={}, rest_after_chapter: {:?}", chapter, rest_after_chapter);
             // Now check if there's "verse M" after the chapter
             if let Some(verse_pos) = rest_after_chapter.find("verse ") {
@@ -624,8 +618,9 @@ fn extract_chapter_and_verse(text: &str) -> Option<(i32, Option<i32>)> {
     // Also try pattern without "chapter" keyword: "3 verse 5"
     if let Some((chapter, rest_after_number)) = parse_number_and_rest(text) {
         log::debug!("[EXTRACT] Number-first pattern: chapter={}, rest: {:?}", chapter, rest_after_number);
-        if let Some(verse_pos) = rest_after_number.find("verse ") {
-            let verse_rest = &rest_after_number[verse_pos + "verse ".len()..];
+        // Straight after it: "three times he read verse 5" is not chapter 3.
+        let after = rest_after_number.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if let Some(verse_rest) = after.strip_prefix("verse ") {
             if let Some((verse, _)) = parse_number_and_rest(verse_rest) {
                 return Some((chapter, Some(verse)));
             }
@@ -673,8 +668,8 @@ fn parse_number_and_rest(text: &str) -> Option<(i32, &str)> {
     None
 }
 
-/// Convert text to a set of lowercase words (stripped of punctuation).
-fn text_to_word_set(text: &str) -> HashSet<String> {
+/// The words of `text` in order, lowercase and without punctuation.
+fn spoken_words(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|w| {
             w.to_lowercase()
@@ -686,18 +681,49 @@ fn text_to_word_set(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Calculate what fraction of `verse_words` appear in `transcript_words`.
-fn word_overlap(
-    transcript_words: &HashSet<String>,
-    verse_words: &HashSet<String>,
-    verse_word_count: usize,
-) -> f64 {
-    if verse_word_count == 0 {
-        return 0.0;
+/// How well a verse was read out: see [`read_out`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Match {
+    /// Words read out in order, less half a word for each one out of place.
+    score: f64,
+    /// Where in the spoken words the reading stops.
+    end: usize,
+}
+
+impl Match {
+    /// Whether this is a reading of a verse of `verse_words` words.
+    fn is_enough(self, verse_words: usize) -> bool {
+        #[expect(clippy::cast_precision_loss, reason = "word counts are small enough for f64 precision")]
+        let length = verse_words as f64;
+        self.score >= (length * MIN_READ_SHARE).clamp(FEWEST_WORDS.min(length), ENOUGH_WORDS)
+            && self.score > 0.0
     }
-    let matches = verse_words.intersection(transcript_words).count();
-    #[expect(clippy::cast_precision_loss, reason = "word counts are small enough for f64 precision")]
-    { matches as f64 / verse_word_count as f64 }
+}
+
+/// The best stretch of `spoken` that reads out part of `verse` in order and
+/// ends in the newest words, those from `newest_from` on.
+///
+/// Counting shared words is not enough: "and he said to them that God" is in
+/// half the verses of the Bible, so after a minute of preaching any verse
+/// would seem to have been read.
+fn read_out(spoken: &[String], newest_from: usize, verse: &[String]) -> Match {
+    const OUT_OF_PLACE: f64 = 0.5;
+    let mut best = Match::default();
+    // Smith-Waterman local alignment, one row per spoken word.
+    let mut above = vec![0.0_f64; verse.len() + 1];
+    for (i, word) in spoken.iter().enumerate() {
+        let mut row = vec![0.0_f64; verse.len() + 1];
+        for (j, wanted) in verse.iter().enumerate() {
+            let paired = above[j] + if word == wanted { 1.0 } else { -OUT_OF_PLACE };
+            let score = paired.max(above[j + 1] - OUT_OF_PLACE).max(row[j] - OUT_OF_PLACE).max(0.0);
+            row[j + 1] = score;
+            if i >= newest_from && word == wanted && score > best.score {
+                best = Match { score, end: i + 1 };
+            }
+        }
+        above = row;
+    }
+    best
 }
 
 #[cfg(test)]
@@ -768,13 +794,68 @@ mod tests {
         assert!(r.is_none());
     }
 
+    fn john_3() -> ReadingMode {
+        let mut rm = ReadingMode::new();
+        let verses = [
+            (1, "There was a man of the Pharisees, named Nicodemus, a ruler of the Jews:"),
+            (2, "The same came to Jesus by night, and said unto him, Rabbi, we know that thou art a teacher come from God:"),
+            (3, "Jesus answered and said unto him, Verily, verily, I say unto thee, Except a man be born again, he cannot see the kingdom of God."),
+            (16, "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life."),
+            (17, "For God sent not his Son into the world to condemn the world; but that the world through him might be saved."),
+            (18, "He that believeth on him is not condemned: but he that believeth not is condemned already."),
+        ];
+        rm.start(43, "John", 3, 16, verses.map(|(n, t)| (n, t.to_string())).to_vec());
+        rm
+    }
+
     #[test]
-    fn test_word_overlap_function() {
-        let transcript = text_to_word_set("for it seemed good to the holy ghost");
-        let verse = text_to_word_set("For it seemed good to the Holy Ghost, and to us, to lay upon you no greater burden than these necessary things;");
-        let count = verse.len();
-        let overlap = word_overlap(&transcript, &verse, count);
-        assert!(overlap > 0.3); // At least some overlap
+    fn ordinary_sentences_with_numbers_name_no_verse() {
+        for said in [
+            "One day Jesus went up to the mountain",
+            "Two thousand years ago he came",
+            "Three men came to Abraham.",
+            "3 people were healed",
+            "First two things about faith",
+            "Let me read this verse one more time",
+            "In this chapter two things happen",
+            "chapter two of my life",
+            "Three times he told me to read verse",
+        ] {
+            let mut rm = john_3();
+            assert_eq!(rm.check_chapter_command(said), None, "{said}");
+            assert_eq!(rm.check_transcript(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_verse_number_read_with_its_words_is_followed() {
+        let read = |said: &str| john_3().check_transcript(said).map(|a| a.verse);
+        assert_eq!(read("Eighteen, he that believeth on him"), Some(18));
+        assert_eq!(read("3 Jesus answered and said"), Some(3));
+        assert_eq!(read("Two."), Some(2));
+        assert_eq!(read("Three men came to Abraham"), None);
+    }
+
+    #[test]
+    fn preaching_after_a_verse_does_not_move_it_on() {
+        let mut rm = john_3();
+        for said in [
+            "You know when I was a young man I did not want to come to church at all",
+            "And I tell you God heard every one of those prayers",
+            "God sees you and he knows your name",
+            "We live in a world where everybody wants something for nothing",
+            "He paid the price for you and for me on that cross",
+            "He had two sons and he worked in the field all day",
+            "That is how God feels when his children walk away from him",
+            "The problem is not that God does not speak but that the world is loud",
+            "He is not angry with you he is waiting for you to be saved through him",
+        ] {
+            assert_eq!(rm.check_transcript(said), None, "{said}");
+        }
+        // The reading itself still moves it on, also in pieces.
+        assert_eq!(rm.check_transcript("for God sent not"), None);
+        assert_eq!(rm.check_transcript("his son into the world to condemn the world").map(|a| a.verse), Some(17));
+        assert_eq!(rm.check_transcript("he that believeth on him is not condemned").map(|a| a.verse), Some(18));
     }
 
     // --- Bug fix: extract_verse_number with prefix phrases ---

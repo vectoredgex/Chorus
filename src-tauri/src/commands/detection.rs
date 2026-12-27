@@ -42,7 +42,8 @@ fn source_to_string(source: &rhema_detection::DetectionSource) -> String {
 /// Resolution order:
 /// 1. By `verse_id` (semantic detections with DB primary key)
 /// 2. By `book_number/chapter/verse_start` with active translation (direct + FTS5 detections)
-/// 3. Fallback to unresolved VerseRef fields (no DB available)
+/// 3. The same in the KJV: the NIV leaves out some verses (Acts 8:37, John 5:4)
+/// 4. Fallback to unresolved VerseRef fields (no DB available)
 pub fn to_result(state: &AppState, merged: &MergedDetection) -> DetectionResult {
     let vr = &merged.detection.verse_ref;
     let vid = merged.detection.verse_id;
@@ -59,6 +60,8 @@ pub fn to_result(state: &AppState, merged: &MergedDetection) -> DetectionResult 
             if let Ok(Some(v)) = db.get_verse(state.active_translation_id, vr.book_number, vr.chapter, vr.verse_start) {
                 return Some(v);
             }
+            let kjv = db.list_translations().ok()?.into_iter().find(|t| t.abbreviation == "KJV")?;
+            return db.get_verse(kjv.id, vr.book_number, vr.chapter, vr.verse_start).ok().flatten();
         }
         None
     });

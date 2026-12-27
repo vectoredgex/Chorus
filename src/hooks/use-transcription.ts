@@ -86,6 +86,20 @@ export function useTranscription(options?: UseTranscriptionOptions) {
     toast.error("Transcription error", { description: msg })
   })
 
+  // Listening ended although nobody pressed Stop (a model that can't load, or
+  // a crash): show it, so nobody waits for verses that can't come.
+  useTauriEvent<string | null>("stt_stopped", (reason) => {
+    const transcript = useTranscriptStore.getState()
+    transcript.setTranscribing(false)
+    transcript.setPartial("")
+    transcript.setConnectionStatus("error")
+    toast.error("Chorus stopped listening", {
+      description: `${reason ? `${reason}. ` : ""}Press "Start transcribing" to try again.`,
+      duration: Infinity,
+      id: "stt-stopped",
+    })
+  })
+
   // Audio source lifecycle: when the OS device disappears (mic unplugged,
   // headset disconnects, app loses access) the watchdog in the Rust fanout
   // thread emits `audio_source_lost`, then `audio_source_recovered` once it

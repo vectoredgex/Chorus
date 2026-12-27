@@ -332,6 +332,10 @@ pub(crate) fn run_segmenter(
     let mut short_piece_at: Option<std::time::Instant> = None;
 
     loop {
+        if inference_tx.is_closed() {
+            // The engine failed to load or crashed: nobody is listening.
+            break;
+        }
         if cancelled.load(Ordering::SeqCst) {
             if audio_buffer.len() >= MIN_BUFFER_SAMPLES {
                 let _ = inference_tx.blocking_send(Job::Final(std::mem::take(&mut audio_buffer)));
@@ -654,8 +658,9 @@ impl SttProvider for WhisperProvider {
             log::info!("[Whisper] Inference task exiting");
         });
 
-        let _ = tokio::join!(vad_handle, inf_handle);
+        let (_, engine) = tokio::join!(vad_handle, inf_handle);
         let _ = event_tx.send(TranscriptEvent::Disconnected).await;
+        engine.map_err(|e| SttError::Crashed(e.to_string()))?;
 
         Ok(())
     }
@@ -673,6 +678,21 @@ impl SttProvider for WhisperProvider {
 mod chorus_tests {
     use super::{audio_ctx_for, current_prompt, set_context_hint, BIBLE_PROMPT};
     use super::{merge_queued_finals, Job, MERGE_GAP_SAMPLES, MERGE_MAX_SAMPLES};
+
+    #[test]
+    fn listening_ends_when_the_engine_is_gone() {
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded(4);
+        let (inference_tx, inference_rx) = tokio::sync::mpsc::channel(1);
+        let (event_tx, _events) = tokio::sync::mpsc::channel(8);
+        drop(inference_rx);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            super::run_segmenter(audio_rx, inference_tx, event_tx, std::sync::Arc::default(), super::WHISPER_PARTIALS);
+            let _ = done_tx.send(());
+        });
+        assert!(done_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "still waiting for a crashed engine");
+        drop(audio_tx); // The microphone was still on.
+    }
 
     #[test]
     fn queued_finals_are_joined_and_partials_dropped() {

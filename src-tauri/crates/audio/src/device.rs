@@ -102,13 +102,14 @@ pub fn enumerate_devices() -> Result<Vec<DeviceInfo>, AudioError> {
             .name()
             .unwrap_or_else(|_| "Unknown Device".to_string());
 
-        let default_config = device
-            .default_input_config()
-            .map_err(|e| {
-                AudioError::StreamError(format!(
-                    "Failed to get default config for device '{name}': {e}"
-                ))
-            })?;
+        // One broken microphone must not hide the others.
+        let default_config = match device.default_input_config() {
+            Ok(config) => config,
+            Err(e) => {
+                log::warn!("[AUDIO] Leaving out '{name}', it can't be used: {e}");
+                continue;
+            }
+        };
 
         let is_default = default_device_name
             .as_ref()

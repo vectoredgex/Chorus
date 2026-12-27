@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use rhema_broadcast::ndi::{NdiRuntime, NdiSessionInfo, NdiStartRequest};
 
 /// Map `output_id` to its Tauri window label (`broadcast-{id}`).
@@ -36,15 +36,49 @@ fn window_url(output_id: &str) -> String {
 /// is visible does not say whether it is on. A window hidden for NDI is never
 /// in here, so it can't pop up on a screen.
 #[derive(Default)]
-pub struct DisplayOutputs(HashMap<String, MonitorArea>);
+pub struct DisplayOutputs(HashMap<String, DisplayOutput>);
 
-#[derive(Clone, Copy)]
+struct DisplayOutput {
+    /// The monitor picked for it, as Windows names it.
+    monitor: Option<String>,
+    area: MonitorArea,
+    /// Its monitor was not found the last time; said only once.
+    missing: bool,
+}
+
+/// Sent to the main window when a verse can't be shown because the screen it
+/// belongs on is not connected. Carries the output id.
+const EVENT_SCREEN_MISSING: &str = "broadcast:screen-missing";
+
+/// Which of `monitors` (name, is the main one) an output belongs on. A TV that
+/// was unplugged can come back under another name: the only other screen is then
+/// taken to be it. Never the main one, which would cover the controls.
+fn find_monitor(monitors: &[(Option<String>, bool)], wanted: Option<&String>) -> Option<usize> {
+    if let Some(i) = monitors.iter().position(|(name, _)| name.as_ref() == wanted) {
+        return Some(i);
+    }
+    let mut others = monitors.iter().enumerate().filter(|(_, (_, main))| !main);
+    match (others.next(), others.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct MonitorArea {
     pos: tauri::PhysicalPosition<i32>,
     size: tauri::PhysicalSize<u32>,
 }
 
 impl MonitorArea {
+    fn of(monitor: &tauri::Monitor) -> Self {
+        Self { pos: *monitor.position(), size: *monitor.size() }
+    }
+
+    fn is_covered_by(self, window: &tauri::WebviewWindow) -> bool {
+        window.outer_position().is_ok_and(|p| p == self.pos) && window.outer_size().is_ok_and(|s| s == self.size)
+    }
+
     fn apply(self, window: &tauri::WebviewWindow) -> Result<(), String> {
         window
             .set_position(tauri::Position::Physical(self.pos))
@@ -197,13 +231,13 @@ pub async fn open_broadcast_window(
         })?
     };
 
-    let area = MonitorArea { pos: *pos, size: *size };
+    let area = MonitorArea::of(monitor);
     area.apply(&window)?;
     displays
         .lock()
         .map_err(|e| e.to_string())?
         .0
-        .insert(output_id, area);
+        .insert(output_id, DisplayOutput { monitor: monitor.name().cloned(), area, missing: false });
     log::info!("open_broadcast_window: '{label}' ready at ({},{}) {}x{}", pos.x, pos.y, size.width, size.height);
 
     Ok(())
@@ -228,6 +262,9 @@ pub fn is_broadcast_open(
 /// Bring a display output's window up for a verse, or take it away again so
 /// the screen behind it is back. Does nothing for outputs that aren't on.
 ///
+/// The monitor is looked up again each time: during a service a TV can be
+/// unplugged, plugged into another port, or change its resolution.
+///
 /// Async on purpose — see [`close_broadcast_window`].
 #[tauri::command]
 pub async fn set_broadcast_visible(
@@ -237,16 +274,45 @@ pub async fn set_broadcast_visible(
     visible: bool,
 ) -> Result<(), String> {
     let label = window_label(&output_id)?;
-    let area = displays
-        .lock()
-        .map_err(|e| e.to_string())?
-        .0
-        .get(&output_id)
-        .copied();
-    let (Some(area), Some(window)) = (area, app.get_webview_window(&label)) else {
+    let Some(window) = app.get_webview_window(&label) else {
         return Ok(());
     };
+    // Asked for before taking the lock, which the window thread may need.
+    let monitors = if visible { app.available_monitors().unwrap_or_default() } else { Vec::new() };
+    // Windows counts from the main screen's corner.
+    let main = app.primary_monitor().ok().flatten().map_or(tauri::PhysicalPosition::new(0, 0), |m| *m.position());
+    let area = {
+        let mut displays = displays.lock().map_err(|e| e.to_string())?;
+        let Some(output) = displays.0.get_mut(&output_id) else {
+            return Ok(());
+        };
+        if !monitors.is_empty() && output.monitor.is_some() {
+            let known: Vec<_> =
+                monitors.iter().map(|m| (m.name().cloned(), *m.position() == main)).collect();
+            if let Some(i) = find_monitor(&known, output.monitor.as_ref()) {
+                let area = MonitorArea::of(&monitors[i]);
+                if area != output.area {
+                    log::info!("set_broadcast_visible: the screen of '{label}' changed, following it");
+                }
+                output.area = area;
+                output.missing = false;
+            } else {
+                let first_time = !std::mem::replace(&mut output.missing, true);
+                drop(displays);
+                if first_time {
+                    log::warn!("set_broadcast_visible: the screen of '{label}' is not connected");
+                    let _ = app.emit_to("main", EVENT_SCREEN_MISSING, &output_id);
+                }
+                // Left up, Windows would move it onto the laptop's own screen.
+                return window.hide().map_err(|e| e.to_string());
+            }
+        }
+        output.area
+    };
     if window.is_visible().map_err(|e| e.to_string())? == visible {
+        if visible && !area.is_covered_by(&window) {
+            area.apply(&window)?;
+        }
         return Ok(());
     }
 
@@ -353,7 +419,8 @@ pub fn get_ndi_status(
     }
 }
 
-#[tauri::command]
+// Decoding a full picture takes a while: not on the window's own thread.
+#[tauri::command(async)]
 pub fn push_ndi_frame(
     runtime: State<'_, Mutex<NdiRuntime>>,
     request: NdiFrameRequest,
@@ -369,7 +436,27 @@ pub fn push_ndi_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::window_label;
+    use super::{find_monitor, window_label};
+
+    fn screens(list: &[(&str, bool)]) -> Vec<(Option<String>, bool)> {
+        list.iter().map(|(n, main)| (Some((*n).to_string()), *main)).collect()
+    }
+
+    #[test]
+    fn an_output_stays_on_its_own_screen() {
+        let tv = "DISPLAY2".to_string();
+        let find = |list: &[(&str, bool)]| find_monitor(&screens(list), Some(&tv));
+        assert_eq!(find(&[("DISPLAY1", true), ("DISPLAY2", false)]), Some(1));
+        assert_eq!(find(&[("DISPLAY2", false), ("DISPLAY1", true)]), Some(0));
+        // Plugged in again under a new name.
+        assert_eq!(find(&[("DISPLAY1", true), ("DISPLAY3", false)]), Some(1));
+        // Two others: no telling which is the TV.
+        assert_eq!(find(&[("DISPLAY1", true), ("DISPLAY3", false), ("DISPLAY4", false)]), None);
+        // Unplugged: never over the controls.
+        assert_eq!(find(&[("DISPLAY1", true)]), None);
+        // Unless the laptop's own screen is the one picked.
+        assert_eq!(find_monitor(&screens(&[("DISPLAY1", true)]), Some(&"DISPLAY1".to_string())), Some(0));
+    }
 
     #[test]
     fn window_label_formats_valid_ids() {

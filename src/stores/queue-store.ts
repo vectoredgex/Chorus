@@ -22,6 +22,16 @@ interface QueueState {
   updateEarlyRef: (bookNumber: number, chapter: number, verse: number, reference: string, verseText: string) => boolean
 }
 
+/** Where the marked item is in the changed list, or null when it is gone. */
+function sameItemIndex(
+  { items: before, activeIndex }: Pick<QueueState, "items" | "activeIndex">,
+  after: QueueItem[]
+): number | null {
+  const active = activeIndex === null ? undefined : before[activeIndex]
+  const index = active ? after.findIndex((i) => i.id === active.id) : -1
+  return index === -1 ? null : index
+}
+
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 
 export const useQueueStore = create<QueueState>((set, get) => ({
@@ -51,18 +61,23 @@ export const useQueueStore = create<QueueState>((set, get) => ({
         }
         return state
       }
-      return { items: [item, ...state.items] }
+      return {
+        items: [item, ...state.items],
+        // The marked verse moves down with the others.
+        activeIndex: state.activeIndex === null ? null : state.activeIndex + 1,
+      }
     }),
   removeItem: (id) =>
-    set((state) => ({
-      items: state.items.filter((i) => i.id !== id),
-    })),
+    set((state) => {
+      const items = state.items.filter((i) => i.id !== id)
+      return { items, activeIndex: sameItemIndex(state, items) }
+    }),
   reorderItems: (fromIndex, toIndex) =>
     set((state) => {
       const items = [...state.items]
       const [moved] = items.splice(fromIndex, 1)
       items.splice(toIndex, 0, moved)
-      return { items }
+      return { items, activeIndex: sameItemIndex(state, items) }
     }),
   setActive: (activeIndex) => set({ activeIndex }),
   clearQueue: () => set({ items: [], activeIndex: null }),

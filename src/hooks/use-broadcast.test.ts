@@ -142,6 +142,26 @@ describe("presentVerse", () => {
     expect(live?.segments[0].text).toBe("And Philip said")
   })
 
+  it("names the KJV when the NIV has no such verse at all", async () => {
+    const bible = (id: number, abbreviation: string) => ({
+      id, abbreviation, title: abbreviation, language: "en", is_copyrighted: false, is_downloaded: true,
+    })
+    useBibleStore.setState({ activeTranslationId: 4, translations: [bible(1, "KJV"), bible(4, "NIV")] })
+    // Found by listening, with the words of the KJV.
+    const heard: Verse = {
+      ...staleVerse, book_number: 44, book_name: "Acts", chapter: 8, verse: 37, text: "And Philip said",
+    }
+    mockInvoke.mockImplementation((_cmd: string, args: { translationId: number }) =>
+      Promise.resolve(args.translationId === 1 ? { ...heard, translation_id: 1 } : null),
+    )
+
+    await presentVerse(heard)
+
+    const live = useBroadcastStore.getState().liveVerse
+    expect(live?.reference).toBe("Acts 8:37 (KJV)")
+    expect(live?.segments[0].text).toBe("And Philip said")
+  })
+
   it("refuses to present a verse with empty text (issue #141)", async () => {
     // Refetch finds nothing and the cached verse has no text (e.g. a cited
     // verse that doesn't exist) — the live output must not change.

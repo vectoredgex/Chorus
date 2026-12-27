@@ -400,8 +400,9 @@ impl SttProvider for MalayalamComboProvider {
             }
         });
 
-        let _ = tokio::join!(vad_handle, inf_handle);
+        let (_, engine) = tokio::join!(vad_handle, inf_handle);
         let _ = event_tx.send(TranscriptEvent::Disconnected).await;
+        engine.map_err(|e| SttError::Crashed(e.to_string()))?;
         Ok(())
     }
 

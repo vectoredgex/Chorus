@@ -4,7 +4,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
-use super::automaton::{BookMatch, BookMatcher};
+use super::automaton::{lowercase_in_place, BookMatch, BookMatcher};
 use super::context::ReferenceContext;
 use super::fuzzy;
 use super::parser;
@@ -375,7 +375,7 @@ fn clean_transcript(text: &str) -> String {
     // Remove fixed filler phrases (case-insensitive)
     for phrase in FILLER_PHRASES {
         loop {
-            let lower = result.to_lowercase();
+            let lower = lowercase_in_place(&result);
             if let Some(pos) = lower.find(phrase) {
                 result = format!("{}{}", &result[..pos], &result[pos + phrase.len()..]);
             } else {
@@ -387,7 +387,7 @@ fn clean_transcript(text: &str) -> String {
     // Handle "look at" only when followed by a word starting with an uppercase letter
     // (heuristic for a book name).
     loop {
-        let lower = result.to_lowercase();
+        let lower = lowercase_in_place(&result);
         if let Some(pos) = lower.find("look at") {
             let after_pos = pos + "look at".len();
             let after = &result[after_pos..];
@@ -478,6 +478,31 @@ const PREVIOUS_VERSE_PHRASES: &[&str] = &[
     "the same verse",
     "repeat that verse",
 ];
+
+/// Bible names that are also ordinary words.
+const EVERYDAY_BIBLE_NAMES: &[&str] =
+    &["amp", "amplified", "french", "message", "net", "portuguese", "spanish"];
+
+/// Whether `text` (lowercase) asks for the Bible that `pattern` names.
+///
+/// Where the name is an ordinary word, "in the message of the cross" and "he
+/// preached in Spanish" must not change the Bible on the screen: it has to be
+/// the last thing named, in a request.
+fn asks_for_bible(text: &str, pattern: &str) -> bool {
+    const REQUESTS: &[&str] = &["read", "show", "give", "switch", "change", "have", "put", "want", "use"];
+    let Some(at) = text.find(pattern) else { return false };
+    if !pattern.split(' ').next_back().is_some_and(|w| EVERYDAY_BIBLE_NAMES.contains(&w)) {
+        return true;
+    }
+    let (before, after) = (&text[..at], &text[at + pattern.len()..]);
+    if after.starts_with(char::is_alphanumeric) {
+        return false;
+    }
+    let next = after.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty());
+    let asked = |t: &str| t.split_whitespace().any(|w| REQUESTS.contains(&w));
+    matches!(next, None | Some("please" | "version" | "translation" | "bible"))
+        && (before.trim().is_empty() || asked(before) || asked(pattern))
+}
 
 pub struct DirectDetector {
     matcher: BookMatcher,
@@ -714,7 +739,7 @@ impl DirectDetector {
 
         // First check full phrases (higher confidence)
         for (pattern, abbrev) in TRANSLATION_COMMANDS {
-            if lower.contains(pattern) {
+            if asks_for_bible(&lower, pattern) {
                 log::info!("[DET-DIRECT] Translation command detected: {abbrev}");
                 return Some(abbrev.to_string());
             }
@@ -728,6 +753,10 @@ impl DirectDetector {
             .collect();
 
         for word in &words {
+            // "a Spanish man", "the message of the cross": not a Bible.
+            if words.len() > 1 && EVERYDAY_BIBLE_NAMES.contains(word) {
+                continue;
+            }
             let matched = match *word {
                 "niv" => Some("NIV"),
                 "esv" => Some("ESV"),
@@ -1577,14 +1606,21 @@ fn compute_confidence(_resolved: &VerseRef, original: &VerseRef) -> f64 {
     confidence.min(1.0_f64)
 }
 
+/// The start of the character that byte `at` falls in, or the end of the text.
+/// Malayalam letters take three bytes, so counting bytes can land inside one.
+fn char_start(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 /// Extract a snippet of text around the reference for context.
 fn extract_snippet(text: &str, start: usize, end: usize) -> String {
-    let snippet_start = start.saturating_sub(30);
-    let snippet_end = if end + 30 < text.len() {
-        end + 30
-    } else {
-        text.len()
-    };
+    let (start, end) = (char_start(text, start), char_start(text, end));
+    let snippet_start = char_start(text, start.saturating_sub(30));
+    let snippet_end = char_start(text, end + 30);
 
     // Adjust to word boundaries
     let snippet_start = text[snippet_start..start]
@@ -2327,6 +2363,44 @@ mod tests {
             detector.detect_translation_command("tell me about the bible"),
             None
         );
+    }
+
+    #[test]
+    fn test_translation_command_not_in_ordinary_talk() {
+        let detector = DirectDetector::new();
+        for said in [
+            "I met a Spanish man",
+            "the French army came",
+            "he preached in Spanish.",
+            "the message of the cross",
+            "there is hope in the message of the cross",
+            "show me the message of the cross",
+            "cast the net on the other side",
+            "I read it in the network news",
+            "he spoke with an amplified voice",
+        ] {
+            assert_eq!(detector.detect_translation_command(said), None, "{said}");
+        }
+        assert_eq!(
+            detector.detect_translation_command("Can you read that in Spanish, please?"),
+            Some("SpaRV".to_string())
+        );
+    }
+
+    #[test]
+    fn test_book_names_next_to_other_scripts_do_not_crash() {
+        // Lowercasing "\u{130}" makes it a byte longer, and Malayalam letters
+        // take three bytes: both once cut a letter in half and crashed.
+        let mut detector = DirectDetector::new();
+        for said in [
+            "\u{130}\u{130}\u{130} Psalm\u{d30}\u{d3e}\u{d1c}\u{d3e}\u{d35}\u{d4d}",
+            "\u{130} look at \u{130}\u{130} Romans 8:28 \u{d05}\u{d35}\u{d7b}",
+            "\u{d38}\u{d02}\u{d16}\u{d4d}\u{d2f}\u{d3e}\u{d2a}\u{d41}\u{d38}\u{d4d}\u{d24}\u{d15}\u{d02} Genesis 1:1 \u{d38}\u{d02}\u{d16}\u{d4d}\u{d2f}\u{d3e}\u{d2a}\u{d41}\u{d38}\u{d4d}\u{d24}\u{d15}\u{d02}",
+        ] {
+            for cut in (0..said.len()).filter(|&i| said.is_char_boundary(i)) {
+                detector.detect(&said[cut..]);
+            }
+        }
     }
 
     #[test]

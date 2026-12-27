@@ -5,6 +5,7 @@ import { LiveOutputPanel } from "@/components/panels/live-output-panel"
 import { QueuePanel } from "@/components/panels/queue-panel"
 import { SearchPanel } from "@/components/panels/search-panel"
 import { DetectionsPanel } from "@/components/panels/detections-panel"
+import { KeepGoing } from "@/components/ui/keep-going"
 import { EmbeddingWarningBanner } from "@/components/ui/embedding-warning-banner"
 
 export function Dashboard() {
@@ -23,7 +24,9 @@ export function Dashboard() {
     >
       {/* Row 1: Transport Bar */}
       <div className="col-span-4">
-        <TransportBar />
+        <KeepGoing name="The top bar">
+          <TransportBar />
+        </KeepGoing>
       </div>
 
       {/* Row 2: warning banner (collapses when healthy) */}
@@ -42,16 +45,28 @@ export function Dashboard() {
           gridTemplateRows: "minmax(0, 1fr)",
         }}
       >
-        <TranscriptPanel />
-        <PreviewPanel />
-        <LiveOutputPanel />
-        <QueuePanel />
+        <KeepGoing name="Live transcript">
+          <TranscriptPanel />
+        </KeepGoing>
+        <KeepGoing name="Preview">
+          <PreviewPanel />
+        </KeepGoing>
+        <KeepGoing name="Live display">
+          <LiveOutputPanel />
+        </KeepGoing>
+        <KeepGoing name="Queue">
+          <QueuePanel />
+        </KeepGoing>
       </div>
       {/* Row 3: Search + Detections, split 50/50 so the two-column
           detections panel has room to breathe */}
       <div className="col-span-4 grid min-h-0 grid-cols-2 gap-3 px-3 pb-3">
-        <SearchPanel />
-        <DetectionsPanel />
+        <KeepGoing name="Bible search">
+          <SearchPanel />
+        </KeepGoing>
+        <KeepGoing name="Detections">
+          <DetectionsPanel />
+        </KeepGoing>
       </div>
     </div>
     // <div

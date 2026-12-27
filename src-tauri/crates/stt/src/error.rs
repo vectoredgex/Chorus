@@ -20,4 +20,7 @@ pub enum SttError {
 
     #[error("model not found: {0}")]
     ModelNotFound(String),
+
+    #[error("the speech engine crashed: {0}")]
+    Crashed(String),
 }

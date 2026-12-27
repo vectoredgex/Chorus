@@ -2,6 +2,21 @@ use aho_corasick::{AhoCorasick, MatchKind};
 
 use super::books::{BookInfo, BOOKS};
 
+/// `text` in lowercase, with every letter at the byte it had before, so a place
+/// found in it can be used in `text`. A few letters ("\u{130}") get longer in
+/// lowercase; they are never in a book name and stay as they are.
+pub(crate) fn lowercase_in_place(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some(l), None) if l.len_utf8() == c.len_utf8() => l,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 /// A match of a Bible book name found in text.
 #[derive(Debug, Clone)]
 pub struct BookMatch {
@@ -91,7 +106,7 @@ impl BookMatcher {
     /// Results are filtered so that only matches occurring at word boundaries
     /// are returned, and overlapping matches are resolved in favor of the longest.
     pub fn find_books(&self, text: &str) -> Vec<BookMatch> {
-        let text_lower = text.to_lowercase();
+        let text_lower = lowercase_in_place(text);
         let text_bytes = text_lower.as_bytes();
         let mut raw_matches: Vec<BookMatch> = Vec::new();
 

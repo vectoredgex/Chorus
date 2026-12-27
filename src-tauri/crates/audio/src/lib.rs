@@ -15,6 +15,8 @@ pub mod error;
 pub mod device;
 pub mod meter;
 pub mod capture;
+pub mod awake;
+mod resample;
 pub mod vad;
 
 pub use types::*;

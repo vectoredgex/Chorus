@@ -1,6 +1,6 @@
-import Fuse from "fuse.js"
 import { invoke } from "@tauri-apps/api/core"
 import type { SemanticSearchResult } from "@/types/detection"
+import type { ContextSearchReply, ContextSearchRequest } from "./context-search.worker"
 
 type VerseSearchRow = {
   book_number: number
@@ -10,12 +10,36 @@ type VerseSearchRow = {
   text: string
 }
 
-type ContextSearchDoc = SemanticSearchResult
-
 const DEFAULT_LIMIT = 15
-const MIN_SIMILARITY = 0.55
+// Misspelt words score low even in the right verse ("beleive in the lord jesus":
+// Acts 16:31 is first, with 0.38).
+const MIN_SIMILARITY = 0.25
 
-const fuseByTranslation = new Map<number, Fuse<ContextSearchDoc>>()
+let worker: Worker | null = null
+let lastId = 0
+const waiting = new Map<number, (hits: ContextSearchReply["hits"]) => void>()
+const loaded = new Map<number, Promise<void>>()
+
+function send(request: ContextSearchRequest) {
+  if (!worker) {
+    worker = new Worker(new URL("./context-search.worker.ts", import.meta.url), {
+      type: "module",
+    })
+    worker.onmessage = ({ data }: MessageEvent<ContextSearchReply>) => {
+      waiting.get(data.id)?.(data.hits)
+      waiting.delete(data.id)
+    }
+    worker.onerror = (e) => {
+      console.warn("[search] the word search stopped, starting it again next time:", e.message)
+      worker?.terminate()
+      worker = null
+      loaded.clear()
+      for (const done of waiting.values()) done([])
+      waiting.clear()
+    }
+  }
+  worker.postMessage(request)
+}
 
 function normalizeQuery(query: string) {
   return query
@@ -24,7 +48,7 @@ function normalizeQuery(query: string) {
     .trim()
 }
 
-function rowToDoc(row: VerseSearchRow): ContextSearchDoc {
+function rowToDoc(row: VerseSearchRow): SemanticSearchResult {
   return {
     verse_ref: `${row.book_name} ${row.chapter}:${row.verse}`,
     verse_text: row.text,
@@ -36,29 +60,16 @@ function rowToDoc(row: VerseSearchRow): ContextSearchDoc {
   }
 }
 
-async function getFuseIndex(translationId: number): Promise<Fuse<ContextSearchDoc>> {
-  const existing = fuseByTranslation.get(translationId)
+function loadTranslation(translationId: number): Promise<void> {
+  const existing = loaded.get(translationId)
   if (existing) return existing
-
-  const rows = await invoke<VerseSearchRow[]>("get_translation_verses_for_search", {
+  const loading = invoke<VerseSearchRow[]>("get_translation_verses_for_search", {
     translationId,
-  })
-  const docs = rows.map(rowToDoc)
-
-  const fuse = new Fuse(docs, {
-    includeScore: true,
-    shouldSort: true,
-    threshold: 0.35,
-    ignoreLocation: true,
-    minMatchCharLength: 2,
-    keys: [
-      { name: "verse_text", weight: 0.92 },
-      { name: "book_name", weight: 0.08 },
-    ],
-  })
-
-  fuseByTranslation.set(translationId, fuse)
-  return fuse
+  }).then((rows) => send({ type: "load", translationId, docs: rows.map(rowToDoc) }))
+  loaded.set(translationId, loading)
+  // Try again next time.
+  loading.catch(() => loaded.delete(translationId))
+  return loading
 }
 
 function fuseScoreToSimilarity(score: number | undefined) {
@@ -67,14 +78,7 @@ function fuseScoreToSimilarity(score: number | undefined) {
   return Number((1 - clamped).toFixed(4))
 }
 
-export function clearContextSearchCache(translationId?: number) {
-  if (translationId == null) {
-    fuseByTranslation.clear()
-    return
-  }
-  fuseByTranslation.delete(translationId)
-}
-
+/** Verses with words like the ones typed, also when misspelt. */
 export async function searchContextWithFuse(
   query: string,
   translationId: number,
@@ -83,8 +87,12 @@ export async function searchContextWithFuse(
   const normalized = normalizeQuery(query)
   if (normalized.length < 2) return []
 
-  const fuse = await getFuseIndex(translationId)
-  const hits = fuse.search(normalized, { limit })
+  await loadTranslation(translationId)
+  const id = ++lastId
+  const hits = await new Promise<ContextSearchReply["hits"]>((resolve) => {
+    waiting.set(id, resolve)
+    send({ type: "search", id, translationId, query: normalized, limit })
+  })
 
   return hits
     .map(({ item, score }) => ({ ...item, similarity: fuseScoreToSimilarity(score) }))

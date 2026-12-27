@@ -1,4 +1,5 @@
 import { useEffect } from "react"
+import { toast } from "sonner"
 import { listen } from "@tauri-apps/api/event"
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut"
 import { remoteActions } from "@/lib/remote-actions"
@@ -50,6 +51,17 @@ export function useBroadcastOutputs(): void {
       for (const id of timeouts) clearTimeout(id)
       void unlistenPromise.then((unlisten) => unlisten())
     }
+  }, [])
+
+  useEffect(() => {
+    const unlistenPromise = listen("broadcast:screen-missing", () => {
+      toast.warning("The TV isn't connected", {
+        description: "Verses will show on it again once it is plugged in.",
+        duration: 15_000,
+        id: "screen-missing",
+      })
+    })
+    return () => void unlistenPromise.then((unlisten) => unlisten())
   }, [])
 
   // A click on the verse itself hides it: with one screen, or a mirrored one,

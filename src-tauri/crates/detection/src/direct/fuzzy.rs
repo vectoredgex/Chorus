@@ -1,3 +1,4 @@
+use super::automaton::lowercase_in_place;
 use super::books::BOOKS;
 
 /// A fuzzy match of a Bible book name found in text.
@@ -61,7 +62,7 @@ fn max_distance_for(name: &str) -> usize {
 /// the edit distance is within the allowed threshold.
 pub fn fuzzy_find_books(text: &str) -> Vec<FuzzyMatch> {
     let mut matches: Vec<FuzzyMatch> = Vec::new();
-    let text_lower = text.to_lowercase();
+    let text_lower = lowercase_in_place(text);
 
     // Collect word spans: (start_byte, end_byte, word_lowercase)
     let words: Vec<(usize, usize, String)> = {
