@@ -751,6 +751,8 @@ fn start_detection_afresh(app: &AppHandle) {
     replace(app.state::<Mutex<rhema_detection::ReadingMode>>().inner(), rhema_detection::ReadingMode::new());
     replace(&PARTIAL_CONFIRMER, rhema_detection::PartialConfirmer::new());
     replace(&ML_QUOTES, rhema_detection::MalayalamQuotes::new());
+    // The passage is worth keeping: only its lock is mended.
+    PASSAGE.clear_poison();
     app.state::<Mutex<AppState>>().clear_poison();
 }
 
@@ -881,7 +883,11 @@ fn run_direct_detection(
     // A phrase older than the verse on screen must not move the reading back.
     let late = early.is_late(phrase);
     let reading = ML_QUOTES.lock().ok().and_then(|q| q.current());
+    let named = !direct_results.is_empty();
     let mut direct_results = with_verse_read_out(app, transcript, Look::Main { is_final }, direct_results);
+    if is_final && !late && !named && direct_results.is_empty() {
+        direct_results.extend(verse_of_passage(app, transcript));
+    }
     if late {
         if let Ok(mut quotes) = ML_QUOTES.lock() {
             quotes.set_current(reading);
@@ -903,6 +909,12 @@ fn emit_direct(
 
     if direct_results.is_empty() {
         return false;
+    }
+
+    if let Ok(mut passage) = PASSAGE.lock() {
+        for r in direct_results.iter().map(|d| &d.verse_ref).filter(|r| r.book_number > 0 && r.chapter > 0) {
+            passage.note_shown((r.book_number, r.chapter, r.verse_start), t0);
+        }
     }
 
     // Check if any result has high confidence before merging
@@ -1025,6 +1037,48 @@ fn ml_verse_index(app: &AppHandle) -> Option<&'static rhema_detection::Malayalam
 
 /// Malayalam verses recognised by their wording while they are read out.
 static ML_QUOTES: Mutex<rhema_detection::MalayalamQuotes> = Mutex::new(rhema_detection::MalayalamQuotes::new());
+
+/// The passage the sermon is about.
+static PASSAGE: Mutex<rhema_detection::Passage> = Mutex::new(rhema_detection::Passage::new());
+
+/// A verse was put on the screen by hand: "the third verse", "the next
+/// verse" and words read out go on from there.
+#[tauri::command(async)]
+pub fn note_picked_verse(app: AppHandle, book_number: i32, chapter: i32, verse: i32) {
+    let now = std::time::Instant::now();
+    log::info!("[PASSAGE] picked by hand: book {book_number} {chapter}:{verse}");
+    if let Ok(mut passage) = PASSAGE.lock() {
+        passage.note_picked((book_number, chapter, verse), now);
+    }
+    if let Ok(mut quotes) = ML_QUOTES.lock() {
+        quotes.note_reference(book_number, chapter, verse, now);
+    }
+    let detector: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
+    if let Ok(mut detector) = detector.lock() {
+        let _ = detector.note_read_out(book_number, chapter, verse, "", 0.88);
+    };
+}
+
+/// The verse of the sermon's passage meant by a finished phrase in which
+/// nothing else was found: "the third verse", or a few of its words.
+fn verse_of_passage(app: &AppHandle, transcript: &str) -> Option<rhema_detection::Detection> {
+    let index = ml_verse_index(app)?;
+    let m = PASSAGE.lock().ok()?.hear(index, transcript, std::time::Instant::now())?;
+    log::info!(
+        "[PASSAGE] book {} {}:{} (said {:.2}, verse {:.2})",
+        m.book,
+        m.chapter,
+        m.verse,
+        m.spoken_share,
+        m.verse_share
+    );
+    if let Ok(mut quotes) = ML_QUOTES.lock() {
+        quotes.note_reference(m.book, m.chapter, m.verse, std::time::Instant::now());
+    }
+    let detector: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
+    let mut detector = detector.lock().ok()?;
+    Some(detector.note_read_out(m.book, m.chapter, m.verse, transcript, 0.88))
+}
 
 /// Which text a verse is looked for in.
 #[derive(Clone, Copy)]

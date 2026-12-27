@@ -142,6 +142,21 @@ describe("presentVerse", () => {
     expect(live?.segments[0].text).toBe("And Philip said")
   })
 
+  it("remembers the passage of a verse picked by hand, not of one heard", async () => {
+    mockInvoke.mockResolvedValue(null)
+    const notes = () => mockInvoke.mock.calls.filter(([cmd]) => cmd === "note_picked_verse")
+
+    await presentVerse(sampleVerse, { heard: true })
+    expect(notes()).toHaveLength(0)
+
+    await presentVerse(sampleVerse)
+    expect(notes()).toEqual([
+      ["note_picked_verse", {
+        bookNumber: sampleVerse.book_number, chapter: sampleVerse.chapter, verse: sampleVerse.verse,
+      }],
+    ])
+  })
+
   it("names the KJV when the NIV has no such verse at all", async () => {
     const bible = (id: number, abbreviation: string) => ({
       id, abbreviation, title: abbreviation, language: "en", is_copyrighted: false, is_downloaded: true,

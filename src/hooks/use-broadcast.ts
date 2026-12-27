@@ -56,6 +56,14 @@ export async function presentVerse(
   if (heard && wasJustHidden(verse)) return
   presentSeq += 1
   const ticket = presentSeq
+  if (!heard) {
+    // Picked by hand: "the third verse" from now on means this chapter.
+    void invoke("note_picked_verse", {
+      bookNumber: verse.book_number,
+      chapter: verse.chapter,
+      verse: verse.verse,
+    })?.catch((e) => console.warn("[broadcast] note_picked_verse failed:", e))
+  }
   mark(`presentVerse start ${verse.book_name} ${verse.chapter}:${verse.verse}`)
 
   const bilingual = useSettingsStore.getState().showMalayalam

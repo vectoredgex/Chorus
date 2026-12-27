@@ -2500,6 +2500,8 @@ pub struct VerseIndex {
 const QUOTE_MIN_SPOKEN: usize = 20;
 /// The same when the verse number is known.
 const NUMBERED_MIN_SPOKEN: usize = 14;
+/// The same in the chapter the sermon is about.
+const PASSAGE_MIN_SPOKEN: usize = 12;
 /// The same for the verse after the one being read.
 const NEXT_MIN_SPOKEN: usize = 12;
 
@@ -2659,6 +2661,45 @@ impl VerseIndex {
         (m.spoken_share >= 0.55 && m.verse_share >= 0.25 && ahead >= 0.2).then_some(m)
     }
 
+    /// Whether the Bible has this verse.
+    pub fn contains(&self, verse: (i32, i32, i32)) -> bool {
+        self.refs.contains(&verse)
+    }
+
+    /// Like [`Self::find`] for the chapter the sermon is about: fewer words
+    /// do, because only its verses compete. The words must still be nearly
+    /// all in the verse, and no verse elsewhere may fit clearly better.
+    pub fn find_in_chapter(&self, spoken: &str, (book, chapter): (i32, i32), number: Option<i32>) -> Option<QuoteMatch> {
+        let a = trigrams(spoken);
+        let n: usize = a.values().sum();
+        if n < PASSAGE_MIN_SPOKEN {
+            return None;
+        }
+        let in_chapter = |r: &(i32, i32, i32)| (r.0, r.1) == (book, chapter);
+        let start = self.refs.iter().position(in_chapter)?;
+        let mut fits: Vec<(usize, usize)> = (start..self.refs.len())
+            .take_while(|&id| in_chapter(&self.refs[id]))
+            .map(|id| (self.shared_with(&a, id), id))
+            .collect();
+        fits.sort_unstable_by(|x, y| y.cmp(x));
+        let &(shared, id) = fits.first()?;
+        let second = fits.get(1).map_or(0, |f| f.0);
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        let (said, other, verse_share) =
+            (shared as f64 / n as f64, second as f64 / n as f64, shared as f64 / f64::from(self.sizes[id].max(1)));
+        let verse = self.refs[id].2;
+        // A short verse said nearly whole may have other words around it.
+        let enough = if number == Some(verse) || verse_share >= 0.55 { 0.5 } else { 0.6 };
+        // Few words are often everyday ones ("എന്നു പറയുന്നതു എന്തു").
+        let part = if n < 20 { 0.33 } else { 0.25 };
+        if said < enough || said - other < 0.25 || verse_share < part {
+            return None;
+        }
+        let (_, best, _) = self.rank(spoken, None, PASSAGE_MIN_SPOKEN);
+        best.is_none_or(|b| b.spoken_share - said <= 0.05)
+            .then_some(QuoteMatch { book, chapter, verse, spoken_share: said, verse_share })
+    }
+
     /// Like [`Self::find`] when a verse number was just heard ("verse 24",
     /// its book or chapter lost): only verses of that number compete, which
     /// tells apart verses that begin alike (Matthew 7:24 and 7:26).
@@ -2681,6 +2722,45 @@ pub fn spoken_verse_number(text: &str) -> Option<i32> {
     let (english, _) = rewrite(text);
     let t: Vec<&str> = english.split_whitespace().collect();
     t.windows(2).rev().find(|w| w[0] == "verse").and_then(|w| w[1].parse().ok())
+}
+
+/// Whether the text names a book other than `book` (its English name):
+/// "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം".
+pub fn names_other_book(text: &str, book: &str) -> bool {
+    let book = book.to_ascii_lowercase();
+    split(text)
+        .iter()
+        .flat_map(|w| classify(w))
+        .any(|(_, t)| is_book_name(&t) && !matches!(&t, Tok::Word(w) if book.split(' ').any(|b| b == w)))
+}
+
+/// A verse number said with nothing else to go by: "മൂന്നാമത്തെ വാക്യം",
+/// "നാലും അഞ്ചും വാക്യങ്ങൾ" (its first), "വാക്യം പന്ത്രണ്ട്". Not a count
+/// ("രണ്ട് വാക്യങ്ങൾ" is two verses) and not when a book, a chapter or
+/// another number is named: that is a reference of its own.
+pub fn bare_verse_number(text: &str) -> Option<i32> {
+    let (mut words, mut toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    join_split_numbers(&mut words, &mut toks);
+    let is_verse = |t: Option<&Tok>| matches!(t, Some(Tok::Marker(m)) if m.starts_with("verse"));
+    if toks.iter().any(|t| is_book_name(t) || matches!(t, Tok::Marker("chapter"))) {
+        return None;
+    }
+    let first = toks.iter().position(|t| matches!(t, Tok::Num(_)))?;
+    let numbers: Vec<&MlNum> = toks[first..].iter().map_while(|t| if let Tok::Num(n) = t { Some(n) } else { None }).collect();
+    let after = first + numbers.len();
+    if toks[after..].iter().any(|t| matches!(t, Tok::Num(_))) {
+        return None;
+    }
+    let meant = if is_verse(toks.get(after)) {
+        match numbers.as_slice() {
+            [n] => n.ordinal || (n.value > 10 && toks.get(after) == Some(&Tok::Marker("verse"))),
+            [a, b] => (a.ordinal || a.and) && b.value > a.value,
+            _ => false,
+        }
+    } else {
+        numbers.len() == 1 && first > 0 && is_verse(toks.get(first - 1)) && !numbers[0].ordinal && numbers[0].value > 1
+    };
+    meant.then(|| i32::try_from(numbers[0].value).ok()).flatten()
 }
 
 /// The book of a lost-book reference, read from another transcript of the

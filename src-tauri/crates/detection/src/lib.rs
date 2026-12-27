@@ -26,6 +26,7 @@ pub mod sentence_buffer;
 pub mod reading_mode;
 pub mod partial_confirm;
 pub mod malayalam_quotes;
+mod passage;
 pub mod early;
 
 pub use types::*;
@@ -39,6 +40,7 @@ pub use sentence_buffer::SentenceBuffer;
 pub use reading_mode::{ReadingMode, ReadingAdvance, ChapterChange};
 pub use partial_confirm::PartialConfirmer;
 pub use malayalam_quotes::MalayalamQuotes;
+pub use passage::Passage;
 pub use early::EarlyListener;
 
 #[cfg(feature = "onnx")]

@@ -121,6 +121,7 @@ pub fn run() {
             commands::audio::stop_audio_test,
             commands::stt::start_transcription,
             commands::stt::stop_transcription,
+            commands::stt::note_picked_verse,
             commands::broadcast::list_monitors,
             commands::broadcast::ensure_broadcast_window,
             commands::broadcast::open_broadcast_window,
