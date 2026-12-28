@@ -2724,6 +2724,15 @@ pub fn spoken_verse_number(text: &str) -> Option<i32> {
     t.windows(2).rev().find(|w| w[0] == "verse").and_then(|w| w[1].parse().ok())
 }
 
+/// Whether a numbered book is meant whose name is missing: "ഒന്നാം ലേഖനം"
+/// ("the first letter").
+pub fn names_numbered_title(text: &str) -> bool {
+    let toks: Vec<Tok> = split(text).iter().flat_map(|w| classify(w)).map(|(_, t)| t).collect();
+    toks.windows(2).any(|w| {
+        matches!(w, [Tok::Num(n), Tok::Word(t)] if (1..=3).contains(&n.value) && matches!(t.as_str(), "letter" | "book"))
+    })
+}
+
 /// Whether the text names a book other than `book` (its English name):
 /// "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം".
 pub fn names_other_book(text: &str, book: &str) -> bool {

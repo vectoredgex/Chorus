@@ -3,12 +3,12 @@
 //! A preacher names the chapter once ("Psalm 126") and then, for half an
 //! hour, says only "the third verse" or repeats half a verse from it. The
 //! chapters named, read or picked by hand are remembered here, so both can
-//! still be found. Finished phrases only.
+//! still be found.
 
 use std::time::{Duration, Instant};
 
 use chorus_refparse::malayalam::{
-    bare_verse_number, ends_with_unheard_book, has_malayalam, names_chapter, names_other_book, spoken_verse_number, QuoteMatch, VerseIndex,
+    bare_verse_number, ends_with_unheard_book, has_malayalam, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, QuoteMatch, VerseIndex,
 };
 
 use crate::malayalam_quotes::Ref;
@@ -48,13 +48,17 @@ pub struct Passage {
     /// The chapter picked by hand last; it counts above those heard.
     picked: Option<(i32, i32)>,
     unheard: Option<Instant>,
+    /// The same, seen in a preview: it only holds back other previews.
+    unheard_preview: Option<Instant>,
     last_final: Option<(String, Instant)>,
     found: Vec<(Ref, Instant)>,
+    /// What the last preview gave, with its phrase.
+    preview: Option<(u64, Ref)>,
 }
 
 impl Passage {
     pub const fn new() -> Self {
-        Self { chapters: Vec::new(), picked: None, unheard: None, last_final: None, found: Vec::new() }
+        Self { chapters: Vec::new(), picked: None, unheard: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
     }
 
     /// A verse was put on the screen by hand.
@@ -67,6 +71,7 @@ impl Passage {
     /// 0 for the chapter alone).
     pub fn note_shown(&mut self, (book, chapter, verse): Ref, now: Instant) {
         self.unheard = None;
+        self.unheard_preview = None;
         self.last_final = None;
         self.found.push(((book, chapter, verse), now));
         if let Some(c) = self.chapters.iter_mut().find(|c| (c.book, c.chapter) == (book, chapter)) {
@@ -120,16 +125,66 @@ impl Passage {
             .replace((text.to_string(), now))
             .filter(|(_, at)| now.duration_since(*at) < JOIN_GAP)
             .map(|(before, _)| format!("{before} {text}"));
+        if self.belongs_elsewhere(text) {
+            self.unheard = Some(now);
+        }
+        self.preview = None;
+        let blocked = self.unheard.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT);
+        let m = self.find(index, text, joined.as_deref(), blocked)?;
+        self.note_shown((m.book, m.chapter, m.verse), now);
+        Some(m)
+    }
+
+    /// The same for a live preview, which comes seconds before the finished
+    /// phrase but misreads more: two in a row must give the same verse.
+    /// `before` is the preview of the phrase before, when that one is still
+    /// being written. `phrase` tells the phrases apart.
+    pub fn hear_preview(
+        &mut self,
+        index: &VerseIndex,
+        phrase: u64,
+        before: Option<&str>,
+        text: &str,
+        now: Instant,
+    ) -> Option<QuoteMatch> {
+        if !has_malayalam(text) {
+            return None;
+        }
+        self.forget_old(now);
+        let last = before.or_else(|| {
+            self.last_final.as_ref().filter(|(_, at)| now.duration_since(*at) < JOIN_GAP).map(|(t, _)| t.as_str())
+        });
+        let joined = last.map(|before| format!("{before} {text}"));
+        if self.belongs_elsewhere(text) || before.is_some_and(|b| self.belongs_elsewhere(b)) {
+            self.unheard_preview = Some(now);
+        }
+        let blocked =
+            [self.unheard, self.unheard_preview].into_iter().flatten().any(|at| now.duration_since(at) < UNHEARD_WAIT);
+        let found = self.find(index, text, joined.as_deref(), blocked);
+        let seen = found.as_ref().map(|m| (phrase, (m.book, m.chapter, m.verse)));
+        let again = std::mem::replace(&mut self.preview, seen) == seen;
+        let m = found.filter(|_| again)?;
+        let last_final = self.last_final.take();
+        self.note_shown((m.book, m.chapter, m.verse), now);
+        self.last_final = last_final;
+        Some(m)
+    }
+
+    /// Whether a book or chapter of its own is named: verse numbers near it
+    /// are not the passage's.
+    fn belongs_elsewhere(&self, text: &str) -> bool {
         let main_book = self.main().map_or("", |(book, _)| {
             crate::direct::books::BOOKS.iter().find(|b| b.number == book).map_or("", |b| b.name)
         });
-        if ends_with_unheard_book(text) || names_chapter(text) || names_other_book(text, main_book) {
-            self.unheard = Some(now);
-        }
-        let number = spoken_verse_number(text);
-        let read_out = self.read_out(index, text, joined.as_deref(), number);
-        let m = read_out.or_else(|| {
-            if self.unheard.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT) {
+        ends_with_unheard_book(text)
+            || names_chapter(text)
+            || names_numbered_title(text)
+            || names_other_book(text, main_book)
+    }
+
+    fn find(&self, index: &VerseIndex, text: &str, joined: Option<&str>, blocked: bool) -> Option<QuoteMatch> {
+        let bare = || {
+            if blocked {
                 return None;
             }
             let (book, chapter) = self.main()?;
@@ -141,13 +196,10 @@ impl Passage {
                 spoken_share: 0.0,
                 verse_share: 0.0,
             })
-        })?;
-        let verse = (m.book, m.chapter, m.verse);
-        if self.found.iter().any(|(r, _)| *r == verse) {
-            return None;
-        }
-        self.note_shown(verse, now);
-        Some(m)
+        };
+        self.read_out(index, text, joined, spoken_verse_number(text))
+            .or_else(bare)
+            .filter(|m| !self.found.iter().any(|(r, _)| *r == (m.book, m.chapter, m.verse)))
     }
 
     fn read_out(&self, index: &VerseIndex, text: &str, joined: Option<&str>, number: Option<i32>) -> Option<QuoteMatch> {
@@ -199,6 +251,34 @@ mod tests {
         assert_eq!(hear(&mut p, "രണ്ട് വാക്യങ്ങൾ വായിക്കാം", t + MIN * 23), None, "a count");
         assert_eq!(hear(&mut p, "ഒൻപതാം വാക്യം", t + MIN * 24), None, "no such verse");
         assert_eq!(hear(&mut p, "മൂന്നാമത്തെ വാക്യം", t + MIN * 90), None, "long ago");
+    }
+
+    #[test]
+    fn previews_must_agree_twice() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        let s = Duration::from_secs(1);
+        let mut see = |p: &mut Passage, phrase, text: &str, at| {
+            p.hear_preview(&index(), phrase, None, text, at).map(|m| (m.book, m.chapter, m.verse))
+        };
+        p.note_picked((19, 126, 1), t);
+        let (third, fourth) = ("ആ മൂന്നാമത്തെ വാക്യം", "ആ നാലാമത്തെ വാക്യം");
+        assert_eq!(see(&mut p, 1, third, t + s), None, "seen once");
+        assert_eq!(see(&mut p, 1, fourth, t + s * 2), None, "another number");
+        assert_eq!(see(&mut p, 1, third, t + s * 3), None);
+        assert_eq!(see(&mut p, 2, third, t + s * 4), None, "another phrase");
+        assert_eq!(see(&mut p, 2, third, t + s * 5), Some((19, 126, 3)));
+        // The finished phrase does not show it again, but corrects it.
+        assert_eq!(hear(&mut p, third, t + s * 9), None);
+        assert_eq!(hear(&mut p, fourth, t + s * 10), Some((19, 126, 4)));
+        // Live test 2026-12-23: another book named in a preview before.
+        let t = t + MIN * 5;
+        assert_eq!(see(&mut p, 3, "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം", t), None);
+        assert_eq!(see(&mut p, 4, third, t + s), None);
+        assert_eq!(see(&mut p, 4, third, t + s * 2), None);
+        let t = t + MIN;
+        assert_eq!(see(&mut p, 5, "ഒന്നാം ലേഖനം", t), None);
+        assert_eq!(see(&mut p, 6, third, t + s), None);
+        assert_eq!(see(&mut p, 6, third, t + s * 2), None);
     }
 
     #[test]

@@ -775,7 +775,10 @@ fn run_early_detection(
     let t0 = std::time::Instant::now();
     let refs = early.hear(phrase, before, transcript);
     let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
-    let found = with_verse_read_out(app, transcript, Look::Early { before }, refs);
+    let mut found = with_verse_read_out(app, transcript, Look::Early { before }, refs);
+    if found.is_empty() {
+        found.extend(verse_of_passage(app, transcript, Look::Early { before }, phrase));
+    }
     if let Some(v) = found.iter().map(|d| &d.verse_ref).find(|v| !named.contains(v)) {
         early.note_read_out(phrase, (v.book_number, v.chapter, v.verse_start));
     }
@@ -875,6 +878,8 @@ fn run_direct_detection(
     if let Some(req) = bookless {
         direct_results.extend(resolve_bookless(app, &req));
     }
+    // Also a reference in a preview that still waits for a second look.
+    let named = !direct_results.is_empty();
     let direct_results = match PARTIAL_CONFIRMER.lock() {
         Ok(mut c) => c.filter_settled(direct_results, is_final, &settled),
         Err(_) => direct_results,
@@ -883,10 +888,9 @@ fn run_direct_detection(
     // A phrase older than the verse on screen must not move the reading back.
     let late = early.is_late(phrase);
     let reading = ML_QUOTES.lock().ok().and_then(|q| q.current());
-    let named = !direct_results.is_empty();
     let mut direct_results = with_verse_read_out(app, transcript, Look::Main { is_final }, direct_results);
-    if is_final && !late && !named && direct_results.is_empty() {
-        direct_results.extend(verse_of_passage(app, transcript));
+    if !late && !named && direct_results.is_empty() {
+        direct_results.extend(verse_of_passage(app, transcript, Look::Main { is_final }, phrase));
     }
     if late {
         if let Ok(mut quotes) = ML_QUOTES.lock() {
@@ -1059,21 +1063,40 @@ pub fn note_picked_verse(app: AppHandle, book_number: i32, chapter: i32, verse: 
     };
 }
 
-/// The verse of the sermon's passage meant by a finished phrase in which
-/// nothing else was found: "the third verse", or a few of its words.
-fn verse_of_passage(app: &AppHandle, transcript: &str) -> Option<rhema_detection::Detection> {
+/// The verse of the sermon's passage meant by a phrase in which nothing else
+/// was found: "the third verse", or a few of its words.
+fn verse_of_passage(
+    app: &AppHandle,
+    transcript: &str,
+    look: Look<'_>,
+    phrase: u64,
+) -> Option<rhema_detection::Detection> {
     let index = ml_verse_index(app)?;
-    let m = PASSAGE.lock().ok()?.hear(index, transcript, std::time::Instant::now())?;
+    let now = std::time::Instant::now();
+    let m = {
+        let mut passage = PASSAGE.lock().ok()?;
+        match look {
+            Look::Main { is_final: true } => passage.hear(index, transcript, now),
+            Look::Main { is_final: false } => passage.hear_preview(index, phrase, None, transcript, now),
+            Look::Early { before } => passage.hear_preview(index, phrase, Some(before), transcript, now),
+        }
+    }?;
     log::info!(
-        "[PASSAGE] book {} {}:{} (said {:.2}, verse {:.2})",
+        "[PASSAGE] book {} {}:{} (said {:.2}, verse {:.2}) final={}",
         m.book,
         m.chapter,
         m.verse,
         m.spoken_share,
-        m.verse_share
+        m.verse_share,
+        matches!(look, Look::Main { is_final: true })
     );
     if let Ok(mut quotes) = ML_QUOTES.lock() {
-        quotes.note_reference(m.book, m.chapter, m.verse, std::time::Instant::now());
+        quotes.note_reference(m.book, m.chapter, m.verse, now);
+    }
+    if matches!(look, Look::Early { .. }) {
+        // The main detector is still on the phrase before.
+        let mut apart = rhema_detection::DirectDetector::new();
+        return Some(apart.note_read_out(m.book, m.chapter, m.verse, transcript, 0.88));
     }
     let detector: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
     let mut detector = detector.lock().ok()?;
