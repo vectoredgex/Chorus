@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core"
 import { create } from "zustand"
 import { emitTo } from "@tauri-apps/api/event"
 import { load, type Store } from "@tauri-apps/plugin-store"
@@ -35,6 +36,8 @@ interface BroadcastState {
   // When on, detections auto-present to the live output. When off, the live
   // output only changes via explicit presents (manual operator control).
   autoLive: boolean
+  /** The pastor is reading verse after verse: show the next one as he ends one. */
+  readAlong: boolean
 
   // Designer state
   isDesignerOpen: boolean
@@ -59,6 +62,7 @@ interface BroadcastState {
   /** Bring a hidden live verse back. */
   unhideVerse: () => void
   setAutoLive: (auto: boolean) => void
+  setReadAlong: (on: boolean) => void
   syncBroadcastOutput: () => void
   syncBroadcastOutputFor: (outputId: string) => void
 
@@ -192,6 +196,7 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   liveSourceVerse: null,
   hiddenAt: null,
   autoLive: true,
+  readAlong: false,
   isDesignerOpen: false,
   editingThemeId: null,
   renamingThemeId: null,
@@ -369,6 +374,12 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     get().syncBroadcastOutput()
   },
   setAutoLive: (autoLive) => set({ autoLive }),
+  setReadAlong: (readAlong) => {
+    set({ readAlong })
+    void invoke("set_read_along", { on: readAlong })?.catch((e) =>
+      console.warn("[broadcast] set_read_along failed:", e)
+    )
+  },
 
   // Designer
   setDesignerOpen: (isDesignerOpen) => {

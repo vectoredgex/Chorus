@@ -2001,6 +2001,30 @@ pub fn rewrite(text: &str) -> (String, bool) {
             toks[k] = Tok::Word("to".into());
         }
     }
+    // "ഒന്നാം വാക്യം മുതൽ മൂന്നാം വാക്യം വരെ" (from the first verse to the third
+    // verse) is one range, so its first "verse" goes.
+    let mut k = 0;
+    while k + 4 < toks.len() {
+        if let [Tok::Num(from), Tok::Marker(first), Tok::Word(to), Tok::Num(end), Tok::Marker(last)] = &toks[k..k + 5] {
+            if to == "to" && first.starts_with("verse") && last.starts_with("verse") && end.value > from.value {
+                toks.remove(k + 1);
+            }
+        }
+        k += 1;
+    }
+    // "മൂന്നാം അധ്യായം ഒന്ന് രണ്ട് മൂന്ന് വാക്യങ്ങൾ" (chapter 3, verses 1 2 3).
+    for k in 0..toks.len() {
+        let numbers: Vec<u32> =
+            toks[k + 1..].iter().map_while(|t| if let Tok::Num(n) = t { Some(n.value) } else { None }).collect();
+        if toks[k] == Tok::Marker("chapter")
+            && numbers.len() >= 3
+            && numbers.windows(2).all(|w| w[1] == w[0] + 1)
+            && matches!(toks.get(k + 1 + numbers.len()), Some(Tok::Marker(m)) if m.starts_with("verse"))
+        {
+            toks.splice(k + 2..k + numbers.len(), [Tok::Word("to".into())]);
+            break;
+        }
+    }
     let mut out: Vec<Tok> = Vec::with_capacity(toks.len() + 4);
     for (k, t) in toks.iter().enumerate() {
         out.push(t.clone());
@@ -2462,12 +2486,19 @@ pub fn verse_text_size(verse: &str) -> usize {
     trigrams(verse).values().sum()
 }
 
-fn trigrams(text: &str) -> HashMap<[char; 3], usize> {
-    let s: Vec<char> = text
-        .split(|c: char| !(is_ml(c) || c.is_alphanumeric()))
+/// The sounds of a text without its spaces and most of its vowels.
+pub fn outline(text: &str) -> Vec<char> {
+    text.split(|c: char| !(is_ml(c) || c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
         .flat_map(|w| skeleton(w))
-        .collect();
+        .collect()
+}
+
+fn trigrams(text: &str) -> HashMap<[char; 3], usize> {
+    trigrams_of(&outline(text))
+}
+
+fn trigrams_of(s: &[char]) -> HashMap<[char; 3], usize> {
     let mut out = HashMap::new();
     for w in s.windows(3) {
         *out.entry([w[0], w[1], w[2]]).or_insert(0) += 1;
@@ -2492,6 +2523,10 @@ pub struct QuoteMatch {
 ///
 pub struct VerseIndex {
     refs: Vec<(i32, i32, i32)>,
+    /// The last sounds of every verse.
+    endings: Vec<Box<[char]>>,
+    /// How many sounds every verse has.
+    lengths: Vec<u32>,
     sizes: Vec<u32>,
     postings: HashMap<[char; 3], Vec<(u32, u16)>>,
 }
@@ -2500,6 +2535,8 @@ pub struct VerseIndex {
 const QUOTE_MIN_SPOKEN: usize = 20;
 /// The same when the verse number is known.
 const NUMBERED_MIN_SPOKEN: usize = 14;
+/// How many sounds of a verse's end tell that it was read to the end.
+const ENDING: usize = 12;
 /// The same in the chapter the sermon is about.
 const PASSAGE_MIN_SPOKEN: usize = 12;
 /// The same for the verse after the one being read.
@@ -2513,12 +2550,16 @@ impl VerseIndex {
         S: AsRef<str>,
     {
         let mut refs = Vec::new();
+        let (mut endings, mut lengths) = (Vec::new(), Vec::new());
         let mut sizes = Vec::new();
         let mut postings: HashMap<[char; 3], Vec<(u32, u16)>> = HashMap::new();
         for (book, chapter, verse, text) in verses {
             let grams = trigrams(text.as_ref());
             let Ok(id) = u32::try_from(refs.len()) else { break };
             refs.push((book, chapter, verse));
+            let sounds = outline(text.as_ref());
+            lengths.push(u32::try_from(sounds.len()).unwrap_or(u32::MAX));
+            endings.push(sounds[sounds.len().saturating_sub(ENDING)..].into());
             let size: usize = grams.values().sum();
             sizes.push(u32::try_from(size).unwrap_or(u32::MAX));
             for (g, n) in grams {
@@ -2528,7 +2569,7 @@ impl VerseIndex {
                     .push((id, u16::try_from(n).unwrap_or(u16::MAX)));
             }
         }
-        Self { refs, sizes, postings }
+        Self { refs, endings, lengths, sizes, postings }
     }
 
     pub fn len(&self) -> usize {
@@ -2659,6 +2700,40 @@ impl VerseIndex {
         let m = first?;
         let ahead = m.spoken_share - second.map_or(0.0, |s| s.spoken_share);
         (m.spoken_share >= 0.55 && m.verse_share >= 0.25 && ahead >= 0.2).then_some(m)
+    }
+
+    /// Where in `spoken` (an [`outline`]) the reading of `verse` ends, if it
+    /// has been read to its last words. Previews mishear, so the ending may
+    /// differ a little; most of the verse must have been said before it.
+    pub fn read_to_the_end(&self, spoken: &[char], verse: (i32, i32, i32)) -> Option<usize> {
+        let id = self.refs.iter().position(|r| *r == verse)?;
+        let (ending, length) = (&self.endings[id], self.lengths[id] as usize);
+        if ending.len() < 5 {
+            return None;
+        }
+        let allowed = ending.len() * 3 / 10;
+        // Edit distance of the ending to every stretch of what was said.
+        let mut row: Vec<usize> = (0..=ending.len()).collect();
+        let mut best: Option<(usize, usize)> = None;
+        for (at, &c) in spoken.iter().enumerate() {
+            let mut diagonal = row[0];
+            for (j, &e) in ending.iter().enumerate() {
+                let up = row[j + 1];
+                row[j + 1] = (diagonal + usize::from(c != e)).min(up + 1).min(row[j] + 1);
+                diagonal = up;
+            }
+            let wrong = row[ending.len()];
+            let end = at + 1;
+            if wrong > allowed || end * 10 < length * 6 || best.is_some_and(|(w, _)| wrong >= w) {
+                continue;
+            }
+            let start = end.saturating_sub(length * 13 / 10);
+            let said = self.shared_with(&trigrams_of(&spoken[start..end]), id);
+            if said * 100 >= self.sizes[id] as usize * 50 {
+                best = Some((wrong, end));
+            }
+        }
+        best.map(|(_, end)| end)
     }
 
     /// Whether the Bible has this verse.

@@ -93,5 +93,11 @@ export const remoteActions = {
     else unhideVerse()
   },
 
+  /** Show the next verse as the pastor finishes the current one, or stop that. */
+  toggleReadAlong: () => {
+    const { readAlong, setReadAlong } = useBroadcastStore.getState()
+    setReadAlong(!readAlong)
+  },
+
   toggleOnAir: (active: boolean) => useBroadcastStore.getState().setLive(active),
 }

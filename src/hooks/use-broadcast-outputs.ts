@@ -5,12 +5,18 @@ import { register, unregister } from "@tauri-apps/plugin-global-shortcut"
 import { remoteActions } from "@/lib/remote-actions"
 import { useBroadcastStore } from "@/stores"
 
-/** Works while another program, such as Zoom, has the keyboard. */
+/** These work while another program, such as Zoom, has the keyboard. */
 export const HIDE_KEY = "F9"
+export const READ_KEY = "F8"
+
+const KEYS: [string, () => void][] = [
+  [HIDE_KEY, remoteActions.toggleHidden],
+  [READ_KEY, remoteActions.toggleReadAlong],
+]
 
 // One step at a time: React mounts twice in development, and the first mount's
 // clean-up must not undo the second one's registration.
-let hideKey: Promise<void> = Promise.resolve()
+let keys: Promise<void> = Promise.resolve()
 
 interface OutputReadyPayload {
   outputId?: string
@@ -73,19 +79,29 @@ export function useBroadcastOutputs(): void {
     return () => void unlistenPromise.then((unlisten) => unlisten())
   }, [])
 
+  // Switched by what is said: on for "verses 1 to 6", off at the end of them.
   useEffect(() => {
-    // Unregister first: a reload leaves the key registered, and registering it
-    // again would fail.
-    hideKey = hideKey
-      .then(() => unregister(HIDE_KEY).catch(() => {}))
-      .then(() =>
-        register(HIDE_KEY, (event) => {
-          if (event.state === "Pressed") remoteActions.toggleHidden()
-        })
-      )
-      .catch((e) => console.warn(`[broadcast] ${HIDE_KEY} is taken by another program:`, e))
+    const unlistenPromise = listen<boolean>("read_along", ({ payload }) => {
+      useBroadcastStore.setState({ readAlong: payload })
+    })
+    return () => void unlistenPromise.then((unlisten) => unlisten())
+  }, [])
+
+  useEffect(() => {
+    // Unregister first: a reload leaves the keys registered, and registering
+    // them again would fail.
+    for (const [key, action] of KEYS) {
+      keys = keys
+        .then(() => unregister(key).catch(() => {}))
+        .then(() =>
+          register(key, (event) => {
+            if (event.state === "Pressed") action()
+          })
+        )
+        .catch((e) => console.warn(`[broadcast] ${key} is taken by another program:`, e))
+    }
     return () => {
-      hideKey = hideKey.then(() => unregister(HIDE_KEY)).catch(() => {})
+      for (const [key] of KEYS) keys = keys.then(() => unregister(key)).catch(() => {})
     }
   }, [])
 }

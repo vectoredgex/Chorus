@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { useBroadcastStore, useBibleStore, useSettingsStore } from "@/stores"
 import { Button } from "@/components/ui/button"
-import { HIDE_KEY } from "@/hooks/use-broadcast-outputs"
+import { HIDE_KEY, READ_KEY } from "@/hooks/use-broadcast-outputs"
 import { remoteActions } from "@/lib/remote-actions"
 import { shownVerse } from "@/stores/broadcast-store"
 import { resolveBilingual } from "@/lib/bilingual"
@@ -14,6 +14,8 @@ export function LiveOutputPanel() {
   const isLive = useBroadcastStore((s) => s.isLive)
   const autoLive = useBroadcastStore((s) => s.autoLive)
   const hidden = useBroadcastStore((s) => s.hiddenAt !== null)
+  const readAlong = useBroadcastStore((s) => s.readAlong)
+  const malayalam = useSettingsStore((s) => s.sttProvider.startsWith("malayalam"))
   const verseData = useBroadcastStore(shownVerse)
   const themes = useBroadcastStore((s) => s.themes)
   const activeThemeId = useBroadcastStore((s) => s.activeThemeId)
@@ -91,11 +93,23 @@ export function LiveOutputPanel() {
         <CanvasVerse theme={activeTheme} verse={verseData} fit />
       </div>
 
-      <div className="shrink-0 px-3 pb-3">
+      <div className="flex shrink-0 gap-2 px-3 pb-3">
+        {malayalam && (
+          <Button
+            size="sm"
+            variant={readAlong ? "default" : "outline"}
+            className="flex-1"
+            aria-pressed={readAlong}
+            title="Turn on when the pastor reads verse after verse: the next verse shows as he finishes the current one. Turns off by itself at the end of the chapter."
+            onClick={remoteActions.toggleReadAlong}
+          >
+            {readAlong ? "Reading: on" : "Reading"} ({READ_KEY})
+          </Button>
+        )}
         <Button
           size="sm"
           variant={hidden ? "outline" : "destructive"}
-          className="w-full"
+          className="flex-1"
           disabled={!isLive || (!verseData && !hidden)}
           title="Takes the verse off the big screen. Chorus keeps listening, and the next verse shows by itself."
           onClick={remoteActions.toggleHidden}

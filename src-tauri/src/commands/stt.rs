@@ -1,13 +1,14 @@
 #![expect(clippy::needless_pass_by_value, reason = "Tauri command extractors require pass-by-value")]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::events::{
-    AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED, EVENT_STT_STOPPED,
+    AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED, EVENT_READ_ALONG,
+    EVENT_STT_STOPPED,
 };
 use crate::state::AppState;
 use crate::ui_updates;
@@ -386,6 +387,8 @@ pub async fn start_transcription(
         app_state.stt_active.clone()
     };
 
+    with_reading(&app, rhema_detection::ReadAlong::restart);
+
     // ── 3. Prepare channels ─────────────────────────────────────────────
     let (audio_send_tx, audio_send_rx) = crossbeam_channel::bounded::<Vec<i16>>(WAITING_SOUND);
 
@@ -753,6 +756,7 @@ fn start_detection_afresh(app: &AppHandle) {
     replace(&ML_QUOTES, rhema_detection::MalayalamQuotes::new());
     // The passage is worth keeping: only its lock is mended.
     PASSAGE.clear_poison();
+    READ_ALONG.clear_poison();
     app.state::<Mutex<AppState>>().clear_poison();
 }
 
@@ -775,7 +779,15 @@ fn run_early_detection(
     let t0 = std::time::Instant::now();
     let refs = early.hear(phrase, before, transcript);
     let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
+    let next = verse_read_next(app, transcript, phrase, !refs.is_empty(), Look::Early { before });
+    let by_words = refs.is_empty();
     let mut found = with_verse_read_out(app, transcript, Look::Early { before }, refs);
+    if by_words {
+        without_verses_left(app, &mut found);
+    }
+    if let Some(next) = next {
+        found = vec![next];
+    }
     if found.is_empty() {
         found.extend(verse_of_passage(app, transcript, Look::Early { before }, phrase));
     }
@@ -888,7 +900,14 @@ fn run_direct_detection(
     // A phrase older than the verse on screen must not move the reading back.
     let late = early.is_late(phrase);
     let reading = ML_QUOTES.lock().ok().and_then(|q| q.current());
+    let next = verse_read_next(app, transcript, phrase, named || late, Look::Main { is_final });
     let mut direct_results = with_verse_read_out(app, transcript, Look::Main { is_final }, direct_results);
+    if !named {
+        without_verses_left(app, &mut direct_results);
+    }
+    if let Some(next) = next {
+        direct_results = vec![next];
+    }
     if !late && !named && direct_results.is_empty() {
         direct_results.extend(verse_of_passage(app, transcript, Look::Main { is_final }, phrase));
     }
@@ -919,6 +938,17 @@ fn emit_direct(
         for r in direct_results.iter().map(|d| &d.verse_ref).filter(|r| r.book_number > 0 && r.chapter > 0) {
             passage.note_shown((r.book_number, r.chapter, r.verse_start), t0);
         }
+    }
+
+    // Suggestions are not on screen.
+    let on_screen = |d: &&rhema_detection::Detection| {
+        !d.is_chapter_only && !matches!(d.source, rhema_detection::DetectionSource::Semantic { .. })
+    };
+    if let Some(v) = direct_results.iter().rfind(on_screen).map(|d| &d.verse_ref) {
+        // English readings are followed by reading mode.
+        let malayalam = transcript.chars().any(|c| ('\u{0D00}'..='\u{0D7F}').contains(&c));
+        let last = v.verse_end.filter(|_| malayalam);
+        with_reading(app, |r| r.note_shown((v.book_number, v.chapter, v.verse_start), last, t0));
     }
 
     // Check if any result has high confidence before merging
@@ -1045,6 +1075,74 @@ static ML_QUOTES: Mutex<rhema_detection::MalayalamQuotes> = Mutex::new(rhema_det
 /// The passage the sermon is about.
 static PASSAGE: Mutex<rhema_detection::Passage> = Mutex::new(rhema_detection::Passage::new());
 
+/// Someone reading a passage aloud, verse after verse.
+static READ_ALONG: Mutex<rhema_detection::ReadAlong> = Mutex::new(rhema_detection::ReadAlong::new());
+
+/// Uses the reading and tells the window when it switched itself on or off.
+fn with_reading<T>(app: &AppHandle, use_it: impl FnOnce(&mut rhema_detection::ReadAlong) -> T) -> Option<T> {
+    let mut reading = READ_ALONG.lock().ok()?;
+    let before = reading.is_on();
+    let result = use_it(&mut reading);
+    let on = reading.is_on();
+    drop(reading);
+    if on != before {
+        log::info!("[READ-ALONG] {}", if on { "on" } else { "off" });
+        let _ = app.emit(EVENT_READ_ALONG, on);
+    }
+    Some(result)
+}
+
+/// The operator's "Reading" button.
+#[tauri::command(async)]
+pub fn set_read_along(app: AppHandle, on: bool) {
+    with_reading(&app, |r| r.switch(on));
+}
+
+/// The next verse of a passage being read aloud, once the one on screen was
+/// read to its end. `named`: the text holds a reference, which goes first.
+fn verse_read_next(
+    app: &AppHandle,
+    transcript: &str,
+    phrase: u64,
+    named: bool,
+    look: Look<'_>,
+) -> Option<rhema_detection::Detection> {
+    /// Counts the phrases of engines that don't number them.
+    static UNNUMBERED: AtomicU64 = AtomicU64::new(1);
+
+    let index = ml_verse_index(app)?;
+    let now = std::time::Instant::now();
+    let phrase = match (phrase, look) {
+        (0, Look::Main { is_final: true }) => UNNUMBERED.fetch_add(1, Ordering::Relaxed),
+        (0, _) => UNNUMBERED.load(Ordering::Relaxed),
+        _ => phrase,
+    };
+    let (book, chapter, verse) = with_reading(app, |r| {
+        r.hear(phrase, transcript);
+        if named { None } else { r.next(index, now) }
+    })??;
+    log::info!("[READ-ALONG] read to the end, going on to book {book} {chapter}:{verse}");
+    if let Ok(mut quotes) = ML_QUOTES.lock() {
+        quotes.note_reference(book, chapter, verse, now);
+    }
+    if matches!(look, Look::Early { .. }) {
+        // The main detector is still on the phrase before.
+        let mut apart = rhema_detection::DirectDetector::new();
+        return Some(apart.note_read_out(book, chapter, verse, transcript, 0.88));
+    }
+    let detector: State<'_, Mutex<rhema_detection::DirectDetector>> = app.state();
+    let mut detector = detector.lock().ok()?;
+    Some(detector.note_read_out(book, chapter, verse, transcript, 0.88))
+}
+
+/// Takes out verses found by their words that the reader has just left.
+fn without_verses_left(app: &AppHandle, found: &mut Vec<rhema_detection::Detection>) {
+    let now = std::time::Instant::now();
+    with_reading(app, |r| {
+        found.retain(|d| !r.just_left((d.verse_ref.book_number, d.verse_ref.chapter, d.verse_ref.verse_start), now));
+    });
+}
+
 /// A verse was put on the screen by hand: "the third verse", "the next
 /// verse" and words read out go on from there.
 #[tauri::command(async)]
@@ -1054,6 +1152,7 @@ pub fn note_picked_verse(app: AppHandle, book_number: i32, chapter: i32, verse: 
     if let Ok(mut passage) = PASSAGE.lock() {
         passage.note_picked((book_number, chapter, verse), now);
     }
+    with_reading(&app, |r| r.note_picked((book_number, chapter, verse), now));
     if let Ok(mut quotes) = ML_QUOTES.lock() {
         quotes.note_reference(book_number, chapter, verse, now);
     }

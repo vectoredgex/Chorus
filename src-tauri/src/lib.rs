@@ -122,6 +122,7 @@ pub fn run() {
             commands::stt::start_transcription,
             commands::stt::stop_transcription,
             commands::stt::note_picked_verse,
+            commands::stt::set_read_along,
             commands::broadcast::list_monitors,
             commands::broadcast::ensure_broadcast_window,
             commands::broadcast::open_broadcast_window,

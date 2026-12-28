@@ -27,6 +27,7 @@ pub mod reading_mode;
 pub mod partial_confirm;
 pub mod malayalam_quotes;
 mod passage;
+mod read_along;
 pub mod early;
 
 pub use types::*;
@@ -41,6 +42,7 @@ pub use reading_mode::{ReadingMode, ReadingAdvance, ChapterChange};
 pub use partial_confirm::PartialConfirmer;
 pub use malayalam_quotes::MalayalamQuotes;
 pub use passage::Passage;
+pub use read_along::ReadAlong;
 pub use early::EarlyListener;
 
 #[cfg(feature = "onnx")]
