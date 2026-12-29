@@ -260,8 +260,8 @@ impl SttProvider for ParakeetProvider {
             };
             log::info!("[{label}] Model loaded, ready for inference (threads={n_threads})");
 
-            let mut pending_job: Option<Job> = None;
-            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut pending_job)
+            let mut waiting_jobs = std::collections::VecDeque::new();
+            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut waiting_jobs)
             {
                 if cancelled.load(Ordering::SeqCst) {
                     break;

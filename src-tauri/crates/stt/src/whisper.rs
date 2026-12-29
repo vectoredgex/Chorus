@@ -4,6 +4,7 @@
 //! then runs Whisper inference on each speech segment. Emits the same
 //! [`TranscriptEvent`] types as the Deepgram provider.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -163,31 +164,21 @@ const VAD_MAX_UTTERANCE_FRAMES: usize = 15_000 / 20;
 /// Audio sent to the inference task.
 /// Joins a finished phrase with finished phrases already waiting behind it,
 /// so a backlog is cleared in one Whisper pass instead of one pass each.
-/// Waiting partials are stale and dropped. The first batch stops before it
-/// would pass `MERGE_MAX_SAMPLES`; the phrases that did not fit are joined
-/// into a second batch (keeping only its newest `MERGE_MAX_SAMPLES` if
-/// Whisper is that far behind) which is transcribed next.
-pub(crate) fn merge_queued_finals(first: Vec<i16>, queued: Vec<Job>) -> (Vec<i16>, Option<Job>) {
-    fn join(into: &mut Vec<i16>, audio: &[i16]) {
-        if !into.is_empty() {
-            into.resize(into.len() + MERGE_GAP_SAMPLES, 0);
-        }
-        into.extend_from_slice(audio);
-    }
+/// Waiting partials are stale and dropped. The batch stops before it would
+/// pass `MERGE_MAX_SAMPLES`; the phrases that did not fit stay in `waiting`
+/// for the next batch. No finished phrase is ever dropped.
+pub(crate) fn merge_queued_finals(first: Vec<i16>, waiting: &mut VecDeque<Job>) -> Vec<i16> {
     let mut merged = first;
-    let mut rest: Vec<i16> = Vec::new();
-    for job in queued {
-        let Job::Final(audio) = job else { continue };
-        if rest.is_empty() && merged.len() + MERGE_GAP_SAMPLES + audio.len() <= MERGE_MAX_SAMPLES {
-            join(&mut merged, &audio);
-        } else {
-            join(&mut rest, &audio);
+    waiting.retain(|job| matches!(job, Job::Final(_)));
+    while let Some(Job::Final(audio)) = waiting.front() {
+        if merged.len() + MERGE_GAP_SAMPLES + audio.len() > MERGE_MAX_SAMPLES {
+            break;
         }
+        merged.resize(merged.len() + MERGE_GAP_SAMPLES, 0);
+        merged.extend_from_slice(audio);
+        waiting.pop_front();
     }
-    if rest.len() > MERGE_MAX_SAMPLES {
-        rest.drain(..rest.len() - MERGE_MAX_SAMPLES);
-    }
-    (merged, (!rest.is_empty()).then_some(Job::Final(rest)))
+    merged
 }
 
 pub(crate) enum Job {
@@ -442,9 +433,9 @@ pub(crate) fn run_segmenter(
 /// whether it is a partial; `None` when the segmenter has stopped.
 pub(crate) fn next_job(
     inference_rx: &mut mpsc::Receiver<Job>,
-    pending_job: &mut Option<Job>,
+    waiting: &mut VecDeque<Job>,
 ) -> Option<(Vec<i16>, bool)> {
-    let mut job = match pending_job.take() {
+    let mut job = match waiting.pop_front() {
         Some(j) => j,
         None => inference_rx.blocking_recv()?,
     };
@@ -458,14 +449,10 @@ pub(crate) fn next_job(
     Some(match job {
         Job::Partial(a) => (a, true),
         Job::Final(a) => {
-            let mut queued = Vec::new();
             while let Ok(next) = inference_rx.try_recv() {
-                queued.push(next);
+                waiting.push_back(next);
             }
-            let (merged, left) = merge_queued_finals(a, queued);
-            // A phrase too long to join goes back to the front of the line.
-            *pending_job = left;
-            (merged, false)
+            (merge_queued_finals(a, waiting), false)
         }
     })
 }
@@ -582,9 +569,9 @@ impl SttProvider for WhisperProvider {
             let mut previous_at: Option<std::time::Instant> = None;
 
             // A finished phrase taken off the queue but not yet transcribed.
-            let mut pending_job: Option<Job> = None;
+            let mut waiting_jobs = VecDeque::new();
 
-            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut pending_job)
+            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut waiting_jobs)
             {
                 if inf_cancelled.load(Ordering::SeqCst) {
                     break;
@@ -677,7 +664,7 @@ impl SttProvider for WhisperProvider {
 #[cfg(test)]
 mod chorus_tests {
     use super::{audio_ctx_for, current_prompt, set_context_hint, BIBLE_PROMPT};
-    use super::{merge_queued_finals, Job, MERGE_GAP_SAMPLES, MERGE_MAX_SAMPLES};
+    use super::{merge_queued_finals, next_job, Job, VecDeque, MERGE_GAP_SAMPLES, MERGE_MAX_SAMPLES};
 
     #[test]
     fn listening_ends_when_the_engine_is_gone() {
@@ -696,14 +683,12 @@ mod chorus_tests {
 
     #[test]
     fn queued_finals_are_joined_and_partials_dropped() {
-        let (merged, rest) = merge_queued_finals(
-            vec![1; 100],
-            vec![
-                Job::Partial(vec![9; 50]),
-                Job::Final(vec![2; 200]),
-                Job::Final(vec![3; 300]),
-            ],
-        );
+        let mut waiting = VecDeque::from([
+            Job::Partial(vec![9; 50]),
+            Job::Final(vec![2; 200]),
+            Job::Final(vec![3; 300]),
+        ]);
+        let merged = merge_queued_finals(vec![1; 100], &mut waiting);
         assert_eq!(
             merged.len(),
             100 + MERGE_GAP_SAMPLES + 200 + MERGE_GAP_SAMPLES + 300
@@ -711,22 +696,24 @@ mod chorus_tests {
         assert!(!merged.contains(&9));
         assert_eq!(merged[0], 1);
         assert_eq!(*merged.last().unwrap(), 3);
-        assert!(rest.is_none());
+        assert!(waiting.is_empty());
     }
 
     #[test]
-    fn backlog_over_the_limit_goes_to_a_second_batch() {
-        let big = MERGE_MAX_SAMPLES - 1000;
-        let (merged, rest) = merge_queued_finals(
-            vec![1; big],
-            vec![Job::Final(vec![2; 5000]), Job::Final(vec![3; 100])],
-        );
-        assert_eq!(merged.len(), big);
-        let Some(Job::Final(rest)) = rest else {
-            panic!("expected a second batch")
-        };
-        assert_eq!(rest.len(), 5000 + MERGE_GAP_SAMPLES + 100);
-        assert_eq!(rest[0], 2);
+    fn no_finished_phrase_is_dropped_however_far_behind() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+        for i in 1..=60 {
+            tx.try_send(Job::Final(vec![i; 16_000 * 3])).unwrap();
+        }
+        drop(tx);
+        let mut waiting = VecDeque::new();
+        let mut heard: Vec<i16> = Vec::new();
+        while let Some((audio, partial)) = next_job(&mut rx, &mut waiting) {
+            assert!(!partial && audio.len() <= MERGE_MAX_SAMPLES);
+            heard.extend(audio.iter().filter(|&&x| x != 0));
+        }
+        assert_eq!(heard.len(), 60 * 16_000 * 3);
+        assert!(heard.is_sorted(), "in the order they were said");
     }
 
     #[test]

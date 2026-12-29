@@ -181,9 +181,15 @@ impl IndicTranscribe {
     /// Transcribe again expecting a Bible book name: tokens that spell one
     /// get a bonus of `start` (word start) / `cont` (continuing). Used only
     /// on a phrase whose book name was lost, never on ordinary speech.
-    pub fn transcribe_expecting_book(&mut self, audio: &[f32], start: f32, cont: f32) -> Result<String, String> {
+    /// `go_on` gets the text so far at each new word; `false` stops there.
+    pub fn transcribe_expecting_book(
+        &mut self,
+        audio: &[f32],
+        (start, cont): (f32, f32),
+        go_on: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<String, String> {
         let saved = std::mem::replace(&mut self.bias, BookBias::new(start, cont));
-        let out = self.transcribe(audio);
+        let out = self.transcribe_while(audio, go_on);
         self.bias = saved;
         out
     }
@@ -192,6 +198,14 @@ impl IndicTranscribe {
     /// each time a word is complete, so a reference can be shown before
     /// the rest of a long sentence is written.
     pub fn transcribe_with(&mut self, audio: &[f32], on_words: &mut dyn FnMut(&str)) -> Result<String, String> {
+        self.transcribe_while(audio, &mut |so_far| {
+            on_words(so_far);
+            true
+        })
+    }
+
+    /// Writes the phrase for as long as `go_on` returns true.
+    fn transcribe_while(&mut self, audio: &[f32], go_on: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         let err = |e: ort::Error| e.to_string();
         // Under one second: centred in a second of silence, as trained.
         let mut wav = audio.to_vec();
@@ -260,8 +274,8 @@ impl IndicTranscribe {
                 .filter(|&t| t >= self.special_count)
                 .and_then(|t| self.pieces.get(t))
                 .is_some_and(|p| p.starts_with('\u{2581}'));
-            if starts_word && !out.is_empty() {
-                on_words(&text_of(&self.pieces, self.special_count, &out));
+            if starts_word && !out.is_empty() && !go_on(&text_of(&self.pieces, self.special_count, &out)) {
+                break;
             }
             out.push(next);
             ids = vec![next];
@@ -488,8 +502,8 @@ impl SttProvider for IndicTranscribeProvider {
                 load_start.elapsed()
             );
 
-            let mut pending_job: Option<Job> = None;
-            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut pending_job)
+            let mut waiting_jobs = std::collections::VecDeque::new();
+            while let Some((audio_i16, is_partial)) = next_job(&mut inference_rx, &mut waiting_jobs)
             {
                 if cancelled.load(Ordering::SeqCst) {
                     break;

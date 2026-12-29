@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use chorus_refparse::malayalam::{
-    bare_verse_number, ends_with_unheard_book, has_malayalam, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, QuoteMatch, VerseIndex,
+    bare_verse_number, bookless_reference, ends_with_unheard_book, has_malayalam, lead_in, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, LeadIn, QuoteMatch, VerseIndex,
 };
 
 use crate::malayalam_quotes::Ref;
@@ -48,6 +48,9 @@ pub struct Passage {
     /// The chapter picked by hand last; it counts above those heard.
     picked: Option<(i32, i32)>,
     unheard: Option<Instant>,
+    /// When another book was named, or one that could not be made out: a
+    /// chapter without a book is not from the sermon's book then.
+    other_book: Option<Instant>,
     /// The same, seen in a preview: it only holds back other previews.
     unheard_preview: Option<Instant>,
     last_final: Option<(String, Instant)>,
@@ -58,7 +61,7 @@ pub struct Passage {
 
 impl Passage {
     pub const fn new() -> Self {
-        Self { chapters: Vec::new(), picked: None, unheard: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
+        Self { chapters: Vec::new(), picked: None, unheard: None, other_book: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
     }
 
     /// A verse was put on the screen by hand.
@@ -71,6 +74,7 @@ impl Passage {
     /// 0 for the chapter alone).
     pub fn note_shown(&mut self, (book, chapter, verse): Ref, now: Instant) {
         self.unheard = None;
+        self.other_book = None;
         self.unheard_preview = None;
         self.last_final = None;
         self.found.push(((book, chapter, verse), now));
@@ -113,6 +117,42 @@ impl Passage {
             .then_some((top.book, top.chapter))
     }
 
+    /// The book the sermon is in, when that is clear: the one that came up
+    /// last, and far more often than any other. `sure` asks for more than one
+    /// mention.
+    fn main_book(&self, sure: bool) -> Option<i32> {
+        let mentions = |book: i32| self.chapters.iter().filter(|c| c.book == book).map(|c| c.mentions).sum::<u32>();
+        let book = self.chapters.iter().max_by_key(|c| c.last)?.book;
+        let said = mentions(book);
+        let clear = self.chapters.iter().all(|c| c.book == book || mentions(c.book) * 2 <= said);
+        (clear && (!sure || said >= 2)).then_some(book)
+    }
+
+    /// "Chapter 6, verse 8" with no book is from the book the sermon is in
+    /// (live sermon 2026-12-29: Genesis 6:8 never shown), unless the word
+    /// before it may be the name of another one.
+    fn of_the_book(&self, index: &VerseIndex, text: &str, joined: Option<&str>, preview: bool, now: Instant) -> Option<QuoteMatch> {
+        let named_another = |text: &str| {
+            let book = self.main_book(false).map_or("", book_name);
+            names_numbered_title(text) || names_other_book(text, book)
+        };
+        if self.other_book.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT) {
+            return None;
+        }
+        let (text, said) = bookless_reference(text)
+            .map(|b| (text, b))
+            .or_else(|| joined.filter(|_| !preview).and_then(|j| bookless_reference(j).map(|b| (j, b))))?;
+        let sure = match lead_in(text)? {
+            LeadIn::Speech => false,
+            // Its name may have been lost before the first word.
+            LeadIn::Nothing if !preview => true,
+            LeadIn::Nothing | LeadIn::Unclear => return None,
+        };
+        let book = self.main_book(sure).filter(|_| !said.gospel && !named_another(text))?;
+        let (chapter, verse) = (i32::from(said.chapter), i32::from(said.verse));
+        index.contains((book, chapter, verse)).then_some(QuoteMatch { book, chapter, verse, spoken_share: 0.0, verse_share: 0.0 })
+    }
+
     /// The verse of the passage meant by a finished phrase in which no
     /// reference and no verse was found.
     pub fn hear(&mut self, index: &VerseIndex, text: &str, now: Instant) -> Option<QuoteMatch> {
@@ -130,7 +170,13 @@ impl Passage {
         }
         self.preview = None;
         let blocked = self.unheard.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT);
-        let m = self.find(index, text, joined.as_deref(), blocked)?;
+        let m = self
+            .find(index, text, joined.as_deref(), blocked)
+            .or_else(|| self.of_the_book(index, text, joined.as_deref(), false, now).filter(|m| self.is_new(m)));
+        if self.names_another_book(text) {
+            self.other_book = Some(now);
+        }
+        let m = m?;
         self.note_shown((m.book, m.chapter, m.verse), now);
         Some(m)
     }
@@ -160,7 +206,12 @@ impl Passage {
         }
         let blocked =
             [self.unheard, self.unheard_preview].into_iter().flatten().any(|at| now.duration_since(at) < UNHEARD_WAIT);
-        let found = self.find(index, text, joined.as_deref(), blocked);
+        let found = self
+            .find(index, text, joined.as_deref(), blocked)
+            .or_else(|| {
+                let clear = !before.is_some_and(|b| self.names_another_book(b));
+                clear.then(|| self.of_the_book(index, text, None, true, now)).flatten().filter(|m| self.is_new(m))
+            });
         let seen = found.as_ref().map(|m| (phrase, (m.book, m.chapter, m.verse)));
         let again = std::mem::replace(&mut self.preview, seen) == seen;
         let m = found.filter(|_| again)?;
@@ -173,13 +224,25 @@ impl Passage {
     /// Whether a book or chapter of its own is named: verse numbers near it
     /// are not the passage's.
     fn belongs_elsewhere(&self, text: &str) -> bool {
-        let main_book = self.main().map_or("", |(book, _)| {
-            crate::direct::books::BOOKS.iter().find(|b| b.number == book).map_or("", |b| b.name)
-        });
+        let main_book = self.main().map_or("", |(book, _)| book_name(book));
         ends_with_unheard_book(text)
             || names_chapter(text)
             || names_numbered_title(text)
             || names_other_book(text, main_book)
+    }
+
+    /// Whether a book other than the sermon's is named, clearly or not.
+    fn names_another_book(&self, text: &str) -> bool {
+        let book = self.main_book(false).map_or("", book_name);
+        ends_with_unheard_book(text)
+            || names_numbered_title(text)
+            || names_other_book(text, book)
+            || lead_in(text) == Some(LeadIn::Unclear)
+    }
+
+    /// Not found a moment ago.
+    fn is_new(&self, m: &QuoteMatch) -> bool {
+        !self.found.iter().any(|(r, _)| *r == (m.book, m.chapter, m.verse))
     }
 
     fn find(&self, index: &VerseIndex, text: &str, joined: Option<&str>, blocked: bool) -> Option<QuoteMatch> {
@@ -199,7 +262,7 @@ impl Passage {
         };
         self.read_out(index, text, joined, spoken_verse_number(text))
             .or_else(bare)
-            .filter(|m| !self.found.iter().any(|(r, _)| *r == (m.book, m.chapter, m.verse)))
+            .filter(|m| self.is_new(m))
     }
 
     fn read_out(&self, index: &VerseIndex, text: &str, joined: Option<&str>, number: Option<i32>) -> Option<QuoteMatch> {
@@ -221,6 +284,10 @@ impl Passage {
     }
 }
 
+fn book_name(number: i32) -> &'static str {
+    crate::direct::books::BOOKS.iter().find(|b| b.number == number).map_or("", |b| b.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +298,9 @@ mod tests {
             (19, 126, 3, "യഹോവ ഞങ്ങളിൽ വങ്കാര്യങ്ങളെ ചെയ്തിരിക്കുന്നു; അതുകൊണ്ടു ഞങ്ങൾ സന്തോഷിക്കുന്നു."),
             (19, 126, 4, "യഹോവേ, തെക്കെനാട്ടിലെ തോടുകളെപ്പോലെ ഞങ്ങളുടെ പ്രവാസികളെ മടക്കിവരുത്തേണമേ."),
             (19, 126, 5, "കണ്ണുനീരോടെ വിതെക്കുന്നവർ ആർപ്പോടെ കൊയ്യും."),
+            (1, 5, 22, "മെഥൂശലഹിനെ ജനിപ്പിച്ച ശേഷം ഹാനോൿ മൂന്നൂറു സംവത്സരം ദൈവത്തോടുകൂടെ നടക്കയും"),
+            (1, 6, 8, "എന്നാൽ നോഹെക്കു യഹോവയുടെ കൃപ ലഭിച്ചു."),
+            (43, 6, 8, "ശിഷ്യന്മാരിൽ ഒരുത്തനായി ശിമോൻ പത്രൊസിന്റെ സഹോദരനായ അന്ത്രെയാസ് അവനോടു:"),
             (43, 3, 3, "യേശു അവനോടു: ആമേൻ, ആമേൻ, ഞാൻ നിന്നോടു പറയുന്നു: പുതുതായി ജനിച്ചില്ല എങ്കിൽ ദൈവരാജ്യം കാണ്മാൻ ആർക്കും കഴികയില്ല എന്നു ഉത്തരം പറഞ്ഞു."),
         ])
     }
@@ -279,6 +349,54 @@ mod tests {
         assert_eq!(see(&mut p, 5, "ഒന്നാം ലേഖനം", t), None);
         assert_eq!(see(&mut p, 6, third, t + s), None);
         assert_eq!(see(&mut p, 6, third, t + s * 2), None);
+    }
+
+    // Live sermon on Noah, 2026-12-29: no book said, Genesis meant.
+    #[test]
+    fn a_chapter_without_a_book_is_from_the_sermons_book() {
+        const GEN_5_22: &str = "കൃപ നോഹയ്ക്ക് ലഭിക്കുകയാണ് ആൻറ്റി അതിൻ്റെ അഞ്ചാം അദ്ധ്യായം ഇരുപത്തിരണ്ടാമത്തെ വാക്യം ഒന്ന് വായിച്ചാട്ടെ";
+        const GEN_6_8: &str = "ഒരു കാലഘട്ടമായിരുന്നു ആറാം അധ്യായം എട്ടാമത്തെ വാക്യം ഒന്ന് വായിച്ചാട്ടെ അവിടെ മുതലാണ്";
+        const BARE_6_8: &str = "ആറാം അധ്യായം എട്ടാമത്തെ വാക്യം";
+        let (mut p, t) = (Passage::new(), Instant::now());
+        assert_eq!(hear(&mut p, GEN_6_8, t), None, "no book yet");
+        p.note_shown((1, 7, 9), t + MIN);
+        assert_eq!(hear(&mut p, BARE_6_8, t + MIN * 2), None, "a book name may be lost, Genesis named once");
+        assert_eq!(hear(&mut p, GEN_5_22, t + MIN * 4), Some((1, 5, 22)));
+        assert_eq!(hear(&mut p, GEN_6_8, t + MIN * 6), Some((1, 6, 8)));
+        assert_eq!(hear(&mut p, GEN_6_8, t + MIN * 6), None, "just shown");
+        assert_eq!(hear(&mut p, BARE_6_8, t + MIN * 8), Some((1, 6, 8)), "Genesis for minutes now");
+        // In two pieces.
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം", t + MIN * 10), None);
+        assert_eq!(hear(&mut p, "എട്ടാമത്തെ വാക്യം", t + MIN * 10 + Duration::from_secs(3)), Some((1, 6, 8)));
+        // Previews: twice the same, and never when the chapter comes first.
+        let (a, b) = (t + MIN * 12, t + MIN * 12 + Duration::from_secs(1));
+        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, a).is_none());
+        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, b).is_none());
+        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, a).is_none());
+        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, b).is_some());
+    }
+
+    #[test]
+    fn a_chapter_after_an_unclear_book_is_not_from_the_sermons_book() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        p.note_shown((1, 7, 9), t);
+        p.note_shown((1, 5, 22), t);
+        let later = |m: u32| t + MIN * m;
+        for (m, said) in [
+            (1, "നിശയാവ് ആറാം അധ്യായം എട്ടാം വാക്യം"),
+            (3, "ബിസിനസ് വിശേഷം ആറാം അധ്യായത്തിന്റെ എട്ടാമത്തെ വാക്യം"),
+            (5, "പുസ്തകം ആറാം അധ്യായം അതിൻ്റെ എട്ടാമത്തെ വാക്യം"),
+            (7, "സുവിശേഷം ആറാം അധ്യായം എട്ടാം വാക്യം"),
+        ] {
+            assert_eq!(hear(&mut p, said, later(m)), None, "{said}");
+        }
+        // The unclear book was named just before the pause.
+        assert_eq!(hear(&mut p, "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം", later(9)), None);
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാം വാക്യം", later(9) + Duration::from_secs(3)), None);
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാം വാക്യം", later(11)), Some((1, 6, 8)));
+        // Another book has come up: which one is meant is not clear.
+        p.note_shown((43, 3, 3), later(13));
+        assert_eq!(hear(&mut p, "ആയിരുന്നു ആറാം അധ്യായം എട്ടാം വാക്യം", later(15)), None);
     }
 
     #[test]

@@ -244,13 +244,23 @@ impl Waiting {
         Some(Next::Listen((phrase, audio)))
     }
 
+    /// Whether another finished phrase waits already.
+    fn any(&mut self, rx: &std_mpsc::Receiver<Phrase>) -> bool {
+        self.0.extend(rx.try_iter());
+        !self.0.is_empty()
+    }
+
     /// The quick engine's text of `phrase`, when `samples` of waiting sound
-    /// are too much to write it again.
+    /// are too much to write it again. A phrase in which it heard nothing at
+    /// all is always written.
     fn good_enough(phrase: u64, samples: usize, order: &Mutex<Order>) -> Option<String> {
         if samples <= BEHIND_SAMPLES {
             return None;
         }
         let text = lock(order).whole.iter().find(|(p, _)| *p == phrase).map(|(_, t)| t.clone())?;
+        if text.trim().is_empty() {
+            return None;
+        }
         (samples > FAR_BEHIND_SAMPLES || !chorus_refparse::malayalam::has_reference_words(&text)).then_some(text)
     }
 }
@@ -343,16 +353,21 @@ fn run_fast(
 /// Book-name bonuses for a second listen (the setting that found the most
 /// references on the test sermon, run 42492817388).
 const RESCUE_BIAS: (f32, f32) = (2.0, 4.0);
+/// A second listen that takes longer than this is going round in circles.
+const RESCUE_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A chapter and verse were heard but the book name was lost: find the book
 /// in the quick engine's previews (two must agree), else listen to the
-/// phrase again expecting a book name. Returns a transcript that names the
+/// phrase again expecting a book name, but only while nothing else waits
+/// (live test 2026-12-29: this took 4.9 s and 14.9 s, and found nothing,
+/// while the next references waited). Returns a transcript that names the
 /// book, with the same chapter and verse, or `None`.
 fn rescue_book(
     text: &str,
     previews: &[String],
     audio: &[f32],
     accurate: &mut crate::indic_transcribe::IndicTranscribe,
+    others_wait: &mut dyn FnMut() -> bool,
 ) -> Option<String> {
     use chorus_refparse::malayalam::{bookless_reference, rescued_book};
     let lost = bookless_reference(text)?;
@@ -365,9 +380,17 @@ fn rescue_book(
         log::info!("[ML-Combo] book rescued from previews: \"{}\"", w[1].1);
         return Some(w[1].1.clone());
     }
+    if others_wait() {
+        log::info!("[ML-Combo] book not heard; no second listen, other phrases wait");
+        return None;
+    }
     let start = std::time::Instant::now();
+    let mut go_on = |so_far: &str| {
+        // The same chapter and verse again without a book: it was not said.
+        start.elapsed() < RESCUE_MAX && !others_wait() && bookless_reference(so_far) != Some(lost)
+    };
     let again = accurate
-        .transcribe_expecting_book(audio, RESCUE_BIAS.0, RESCUE_BIAS.1)
+        .transcribe_expecting_book(audio, RESCUE_BIAS, &mut go_on)
         .map(|t| crate::cleanup::remove_repeats(&t))
         .ok()?;
     let found = rescued_book(&lost, &again).is_some();
@@ -398,14 +421,12 @@ fn run_accurate(
             Next::Keep(phrase, text) => {
                 log::info!("[ML-Combo] behind, quick text kept: \"{text}\"");
                 let _ = events.blocking_send(TranscriptEvent::Phrase(phrase));
-                if !text.is_empty() {
-                    let _ = events.blocking_send(TranscriptEvent::Final {
-                        words: Vec::new(),
-                        transcript: text,
-                        confidence: 0.7,
-                        speech_final: true,
-                    });
-                }
+                let _ = events.blocking_send(TranscriptEvent::Final {
+                    words: Vec::new(),
+                    transcript: text,
+                    confidence: 0.7,
+                    speech_final: true,
+                });
                 let _ = events.blocking_send(TranscriptEvent::UtteranceEnd);
                 lock(order).finish(phrase);
                 continue;
@@ -448,7 +469,7 @@ fn run_accurate(
         if !text.is_empty() {
             send_final(text.clone());
             let previews = lock(order).previews_until(phrase);
-            if let Some(found) = rescue_book(&text, &previews, &audio, accurate) {
+            if let Some(found) = rescue_book(&text, &previews, &audio, accurate, &mut || waiting.any(rx)) {
                 send_final(found);
             }
         }
@@ -652,11 +673,12 @@ mod tests {
     fn when_behind_only_talk_keeps_the_quick_text() {
         const TALK: &str = "നമുക്ക് പ്രാർത്ഥിക്കാം";
         const LUKE: &str = "ലൂക്കോസ് ആറാം അധ്യായം നാല്പത്തിയാറാം വാക്യം";
-        let order = Mutex::new(Order { whole: vec![(1, TALK.into()), (2, LUKE.into())], ..Order::default() });
+        let order = Mutex::new(Order { whole: vec![(1, TALK.into()), (2, LUKE.into()), (4, String::new())], ..Order::default() });
         let keeps = |p, s: usize| Waiting::good_enough(p, 16_000 * s, &order).is_some();
         assert!(!keeps(1, 10) && !keeps(2, 10));
         assert!(keeps(1, 20) && !keeps(2, 20));
         assert!(keeps(1, 50) && keeps(2, 50));
+        assert!(!keeps(4, 20) && !keeps(4, 50), "heard nothing: the accurate engine writes it");
         assert!(!keeps(3, 50), "no quick text: the accurate engine writes it");
     }
 

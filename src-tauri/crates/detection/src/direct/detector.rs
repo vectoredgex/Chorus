@@ -539,6 +539,9 @@ pub struct DirectDetector {
     /// ("സങ്കീർത്തനം" … "ഇരുപത്തിമൂന്ന്" … "ഒന്നാം വാക്യം"), with when its
     /// utterance ended. The next utterance is read joined onto it.
     ml_carry: Option<(String, Instant)>,
+    /// Malayalam: the last finished text, when it gave a verse. Its number may
+    /// have been cut by a pause ("20" … "6th verse" is 26).
+    ml_found_in: Option<(String, Instant)>,
     /// Malayalam: the last text named a verse that does not exist.
     ml_impossible: bool,
     /// Malayalam: when a phrase ended by naming a book that could not be
@@ -620,6 +623,7 @@ impl DirectDetector {
             incomplete_snapshot: None,
             last_rejected_at: None,
             ml_carry: None,
+            ml_found_in: None,
             ml_impossible: false,
             unheard_book: None,
             bookless_request: None,
@@ -861,7 +865,22 @@ impl DirectDetector {
                     && !chorus_refparse::malayalam::stands_alone(start, text)
             })
             .map(|(t, _)| t.clone());
+        let finished = self
+            .ml_found_in
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() <= ML_JOIN_GAP)
+            .and_then(|(before, _)| chorus_refparse::malayalam::finish_cut_number(before, text))
+            // Only when there is such a verse (not Jude 1:26).
+            .filter(|joined| {
+                chorus_refparse::detect(joined).iter().any(|d| {
+                    let r = &d.reference;
+                    let last = super::versification::max_verse(i32::from(r.book), i32::from(r.chapter));
+                    d.source == chorus_refparse::Source::Explicit
+                        && r.verse_start.is_some_and(|v| last.is_none_or(|last| i32::from(v) <= last))
+                })
+            });
         let joined = match &fresh {
+            _ if finished.is_some() => finished.unwrap_or_default(),
             Some(start) => chorus_refparse::malayalam::join_pieces(start, text),
             None => text.to_string(),
         };
@@ -889,6 +908,9 @@ impl DirectDetector {
             if chorus_refparse::malayalam::ends_with_unheard_book(text) {
                 self.unheard_book = Some(Instant::now());
             }
+        }
+        if is_final {
+            self.ml_found_in = (!out.is_empty()).then(|| (joined.clone(), Instant::now()));
         }
         let mut bookless_started = false;
         if is_final {
@@ -1653,6 +1675,22 @@ mod tests {
 
     fn gospel_texts() -> Vec<(i32, String)> {
         vec![(41, MAR_6_46.into()), (42, LUK_6_46.into()), (43, JOH_6_46.into())]
+    }
+
+    #[test]
+    fn malayalam_number_cut_by_a_pause_is_finished() {
+        let hear = |first: &str, second: &str| {
+            let mut d = DirectDetector::new();
+            d.detect_utterance(first, true);
+            let r = d.detect_utterance(second, true);
+            r.first().map(|r| (r.verse_ref.book_number, r.verse_ref.chapter, r.verse_ref.verse_start))
+        };
+        let kings = "ഒന്ന് രാജാക്കന്മാരുടെ പുസ്തകം നാലാം അദ്ധ്യായം ഇരുപതാം";
+        assert_eq!(hear(kings, "ആറാം വാക്യം"), Some((11, 4, 26)));
+        assert_eq!(hear(kings, "ഇരുപത്തിയാറ്"), Some((11, 4, 26)));
+        // The verse was complete, or there is no such verse (Jude has 25).
+        assert_eq!(hear(&format!("{kings} വാക്യം"), "ആറാം വാക്യം"), Some((11, 4, 6)));
+        assert_eq!(hear("യൂദാ ഒന്നാം അധ്യായം ഇരുപത്", "ആറാം വാക്യം"), Some((65, 1, 6)));
     }
 
     #[test]

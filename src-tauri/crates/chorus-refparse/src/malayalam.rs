@@ -195,7 +195,7 @@ const BOOKS: &[(&str, &[&str])] = &[
 /// preacher says them in English ("ജോൺ ത്രീ സിക്സ്റ്റീൻ").
 const ENGLISH_BOOKS: &[(&str, &[&str])] = &[
     ("genesis", &["ജെനസിസ്", "ജനസിസ്", "ജെനിസിസ്"]),
-    ("exodus", &["എക്സോഡസ്", "എക്സൊഡസ്"]),
+    ("exodus", &["എക്സോഡസ്", "എക്സൊഡസ്", "എക്സഡസ്"]),
     ("leviticus", &["ലെവിറ്റിക്കസ്", "ലേവിറ്റിക്കസ്"]),
     ("numbers", &["നമ്പേഴ്സ്", "നമ്പർസ്"]),
     ("deuteronomy", &["ഡ്യൂട്ടറോണമി", "ഡ്യൂറ്ററോണമി", "ഡിയൂട്ടറോണമി", "ഡ്യൂട്ടോണമി", "ഡ്യൂട്രോണമി", "ന്യൂട്രോണമി", "ന്യൂട്ടറോണമി", "ന്യൂട്ടോണമി"]),
@@ -210,7 +210,7 @@ const ENGLISH_BOOKS: &[(&str, &[&str])] = &[
     ("psalms", &["സാംസ്", "സാം", "സാംസ്‌", "സോം"]),
     ("proverbs", &["പ്രോവെർബ്സ്", "പ്രോവർബ്സ്", "പ്രൊവെർബ്സ്"]),
     ("ecclesiastes", &["എക്ലീസിയാസ്റ്റസ്", "എക്ലീസിയസ്റ്റസ്"]),
-    ("isaiah", &["ഐസയ", "ഐസയ്യ", "ഐസൈയ", "ഐസായ", "ഇസയ്യ"]),
+    ("isaiah", &["ഐസയ", "ഐസയ്യ", "ഐസൈയ", "ഐസായ", "ഇസയ്യ", "ഐസിയ", "ഐസയാ", "ഐസെയ"]),
     ("jeremiah", &["ജെറമിയ", "ജെറമിയാ", "ജെറെമിയ"]),
     ("lamentations", &["ലാമെന്റേഷൻസ്"]),
     ("ezekiel", &["എസീക്കിയൽ", "എസെക്കിയൽ", "ഇസീക്കിയൽ"]),
@@ -225,43 +225,43 @@ const ENGLISH_BOOKS: &[(&str, &[&str])] = &[
     ("haggai", &["ഹഗായ്", "ഹഗായി"]),
     ("zechariah", &["സെക്കറിയ", "സക്കറിയ"]),
     ("malachi", &["മലാക്കി", "മലാഖൈ"]),
-    ("matthew", &["മാത്യു", "മാത്യൂ", "മാത്ത്യു"]),
+    ("matthew", &["മാത്യു", "മാത്യൂ", "മാത്ത്യു", "മാത്യുസ്"]),
     ("mark", &["മാർക്ക്", "മാർക്"]),
-    ("luke", &["ലൂക്ക്", "ലൂക്"]),
+    ("luke", &["ലൂക്ക്", "ലൂക്", "ലൂക്കെ"]),
     ("john", &["ജോൺ", "ജോണ്"]),
     ("acts", &["ആക്ട്സ്", "ആക്ട്സ്‌"]),
     ("romans", &["റോമൻസ്", "റോമൻസ്‌"]),
     ("corinthians", &["കൊരിന്ത്യൻസ്", "കൊറിന്ത്യൻസ്", "കൊരിന്തിയൻസ്", "കൊറിന്തിയൻസ്"]),
     ("galatians", &["ഗലേഷ്യൻസ്", "ഗലാത്യൻസ്", "ഗലേഷ്യൻസ്"]),
-    ("ephesians", &["എഫേഷ്യൻസ്", "എഫീഷ്യൻസ്", "എഫെഷ്യൻസ്"]),
+    ("ephesians", &["എഫേഷ്യൻസ്", "എഫീഷ്യൻസ്", "എഫെഷ്യൻസ്", "എഫേസിയൻസ്"]),
     ("philippians", &["ഫിലിപ്പിയൻസ്", "ഫിലിപ്പിയൻസ്‌", "ഫിലിപ്പിൻസ്"]),
     ("colossians", &["കൊളോസിയൻസ്", "കൊലോസിയൻസ്", "കൊളൊസ്സിയൻസ്"]),
-    ("thessalonians", &["തെസലോനിയൻസ്", "തെസ്സലോനിയൻസ്", "തെസ്സലൊനിയൻസ്"]),
+    ("thessalonians", &["തെസലോനിയൻസ്", "തെസ്സലോനിയൻസ്", "തെസ്സലൊനിയൻസ്", "തെസലോണിയൻസ്"]),
     ("timothy", &["തിമോത്തി", "ടിമോത്തി", "തിമൊത്തി"]),
     ("titus", &["ടൈറ്റസ്"]),
     ("philemon", &["ഫിലെമോൻ", "ഫിലേമൻ"]),
     ("hebrews", &["ഹീബ്രൂസ്", "ഹീബ്രൂ"]),
-    ("james", &["ജെയിംസ്", "ജെയിംസ്‌", "ജേംസ്"]),
+    ("james", &["ജെയിംസ്", "ജെയിംസ്‌", "ജേംസ്", "തേംസ്", "ജയിംസ്", "ജെയ്ംസ്", "ജെയിംസിൻ്റെ"]),
     ("peter", &["പീറ്റർ"]),
     ("jude", &["ജൂഡ്"]),
-    ("revelation", &["റെവലേഷൻ", "റവലേഷൻ", "റെവലേഷൻസ്", "റിവലേഷൻ"]),
+    ("revelation", &["റെവലേഷൻ", "റവലേഷൻ", "റെവലേഷൻസ്", "റിവലേഷൻ", "റെവെലേഷൻ"]),
 ];
 
 /// English number and reference words in Malayalam letters.
 const ENGLISH_WORDS: &[(&str, &[&str])] = &[
-    ("one", &["വൺ", "വൻ"]), ("two", &["ടു", "ടൂ"]), ("three", &["ത്രീ"]), ("four", &["ഫോർ"]),
-    ("five", &["ഫൈവ്"]), ("six", &["സിക്സ്"]), ("seven", &["സെവൻ"]),
-    ("eight", &["എയ്റ്റ്", "എയ്ട്ട്", "എയിറ്റ്", "എട്ട്‌"]), ("nine", &["നൈൻ"]),
-    ("ten", &["ടെൻ"]), ("eleven", &["ഇലവൻ"]), ("twelve", &["ട്വൽവ്", "ട്വെൽവ്"]),
-    ("thirteen", &["തെർട്ടീൻ", "തേർട്ടീൻ", "തർട്ടീൻ"]), ("fourteen", &["ഫോർട്ടീൻ"]),
-    ("fifteen", &["ഫിഫ്റ്റീൻ"]), ("sixteen", &["സിക്സ്റ്റീൻ"]), ("seventeen", &["സെവന്റീൻ"]),
-    ("eighteen", &["എയ്റ്റീൻ", "എയിറ്റീൻ"]), ("nineteen", &["നൈന്റീൻ", "നയന്റീൻ"]),
-    ("twenty", &["ട്വന്റി", "ട്വെന്റി"]), ("thirty", &["തെർട്ടി", "തേർട്ടി", "തർട്ടി"]),
-    ("forty", &["ഫോർട്ടി"]), ("fifty", &["ഫിഫ്റ്റി"]), ("sixty", &["സിക്സ്റ്റി"]),
-    ("seventy", &["സെവന്റി"]), ("eighty", &["എയ്റ്റി", "എയിറ്റി"]), ("ninety", &["നൈന്റി", "നയന്റി"]),
-    ("hundred", &["ഹൺഡ്രഡ്", "ഹണ്ട്രഡ്"]),
+    ("one", &["വൺ", "വൻ"]), ("two", &["ടു", "ടൂ"]), ("three", &["ത്രീ", "ത്രി"]), ("four", &["ഫോർ", "ഫൊർ", "ഫോറ്"]),
+    ("five", &["ഫൈവ്", "ഫൈവ", "ഫയിവ്", "ഫയ്വ്"]), ("six", &["സിക്സ്", "സിക്സ", "സിക്സ്സ്"]), ("seven", &["സെവൻ", "സെവെൻ", "സെവ്വൻ"]),
+    ("eight", &["എയ്റ്റ്", "എയ്ട്ട്", "എയിറ്റ്", "എട്ട്‌", "എയ്റ്", "ഏയ്റ്റ്", "എയ്ട്", "ഏയ്ട്ട്", "എയ്റ്റ"]), ("nine", &["നൈൻ", "നയൻ", "നയിൻ"]),
+    ("ten", &["ടെൻ"]), ("eleven", &["ഇലവൻ", "ഇലെവൻ", "ഇലവെൻ", "ലെവൻ"]), ("twelve", &["ട്വൽവ്", "ട്വെൽവ്", "ട്വൽ", "ട്വെൽ", "ട്വൽവ"]),
+    ("thirteen", &["തെർട്ടീൻ", "തേർട്ടീൻ", "തർട്ടീൻ", "തേർറ്റീൻ", "തേട്ടീൻ", "തേർടീൻ"]), ("fourteen", &["ഫോർട്ടീൻ", "ഫോർറ്റീൻ", "ഫോർടീൻ"]),
+    ("fifteen", &["ഫിഫ്റ്റീൻ", "ഫിഫ്ടീൻ", "ഫിഫ്ട്ടീൻ"]), ("sixteen", &["സിക്സ്റ്റീൻ", "സിക്സ്ടീൻ", "സിക്സ്ട്ടീൻ"]), ("seventeen", &["സെവന്റീൻ", "സെവൻടീൻ", "സെവൻഡീൻ"]),
+    ("eighteen", &["എയ്റ്റീൻ", "എയിറ്റീൻ", "എയ്ടീൻ", "എയ്ട്ടീൻ", "ഏയ്റ്റീൻ"]), ("nineteen", &["നൈന്റീൻ", "നയന്റീൻ", "നയൻടീൻ", "നൈൻടീൻ"]),
+    ("twenty", &["ട്വന്റി", "ട്വെന്റി", "ട്വൻഡി", "ട്വെൻഡി", "ട്വൻടി", "ട്വെൻടി", "ട്വന്റീ", "റ്റ്വന്റി"]), ("thirty", &["തെർട്ടി", "തേർട്ടി", "തർട്ടി", "തേർഡി", "തേർറ്റി", "തേട്ടി", "തേർടി"]),
+    ("forty", &["ഫോർട്ടി", "ഫോർഡി", "ഫോർറ്റി", "ഫോർടി"]), ("fifty", &["ഫിഫ്റ്റി", "ഫിഫ്ടി", "ഫിഫ്ട്ടി"]), ("sixty", &["സിക്സ്റ്റി", "സിക്സ്ടി", "സിക്സ്ട്ടി"]),
+    ("seventy", &["സെവന്റി", "സെവൻഡി", "സെവൻടി"]), ("eighty", &["എയ്റ്റി", "എയിറ്റി", "എയ്ടി", "എയ്ട്ടി", "ഏയ്റ്റി"]), ("ninety", &["നൈന്റി", "നയന്റി", "നയൻഡി", "നൈൻഡി", "നയൻടി", "നൈൻടി"]),
+    ("hundred", &["ഹൺഡ്രഡ്", "ഹണ്ട്രഡ്", "ഹൻഡ്രഡ്", "ഹണ്ഡ്രഡ്", "ഹൺഡ്രെഡ്"]),
     ("first", &["ഫസ്റ്റ്"]), ("second", &["സെക്കൻഡ്", "സെക്കന്റ്"]), ("third", &["തേർഡ്", "തേഡ്"]),
-    ("verse", &["വേഴ്സ്", "വെർസ്", "വേർസ്", "വേഴ്‌സ്"]), ("verses", &["വേഴ്സസ്", "വെർസസ്"]),
+    ("verse", &["വേഴ്സ്", "വെർസ്", "വേർസ്", "വേഴ്‌സ്", "വാസ്", "വെഴ്സ്", "വേഴ്സ", "വേർസ"]), ("verses", &["വേഴ്സസ്", "വെർസസ്", "വേർസസ്"]),
     ("to", &["ടു"]), ("and", &["ആൻഡ്", "ആന്റ്"]), ("of", &["ഓഫ്"]), ("the", &["ദ"]),
     ("song", &["സോങ്", "സോംഗ്"]), ("solomon", &["സോളമൻ", "സോളമന്റെ"]),
 ];
@@ -354,9 +354,12 @@ const SPELLED: &[(&str, &[&str])] = &[
 /// The same, only right before "പ്രവചനം" (prophecy): too close to everyday
 /// words otherwise.
 const SPELLED_PROPHECY: &[(&str, &[&str])] = &[("യെശയ്യാവ്", &["യെസ് യാ", "ഏശ", "ഏശാ"])];
-/// The same, only before "പുസ്തകം" (book) and a number: "അവർ തന്നെ" is also
-/// "they themselves" (live sermon 2026-12-29).
-const SPELLED_BOOK: &[(&str, &[&str])] = &[("ആവർത്തനം", &["അവർ തന്നെ"])];
+/// The same, only before "പുസ്തകം" (book) and a number, or a number and
+/// "അധ്യായം": "അവർ തന്നെ" is also "they themselves" and "ഒരു പത്ത്" "about
+/// ten" (live sermons 2026-12-29).
+const SPELLED_BOOK: &[(&str, &[&str])] = &[("ആവർത്തനം", &["അവർ തന്നെ"]), ("ഉല്പത്തി", &["ഒരു പത്ത്"])];
+/// "Day": how the quick engine often hears "പുസ്തകം" after a book's name.
+const DAY: &str = "ദിവസം";
 
 /// "പ്രവചനം" (prophecy), said after a prophet's name: "യെശയ്യാ പ്രവചനം".
 fn is_prophecy(word: &str) -> bool {
@@ -443,10 +446,15 @@ fn join_spelled(words: Vec<String>) -> Vec<String> {
             })
             .or_else(|| {
                 spelled(i, SPELLED_BOOK).filter(|(_, end)| {
-                    parted.get(*end).is_some_and(|w| is_title(w))
-                        && parted.get(end + 1).is_some_and(|w| {
-                            match_number(&norm(w)).is_some() || compound_prefix(w, &Tok::Other).is_some()
-                        })
+                    let titled = parted.get(*end).is_some_and(|w| is_title(w));
+                    let at = end + usize::from(titled || parted.get(*end).is_some_and(|w| norm(w) == DAY));
+                    let number = parted.get(at).is_some_and(|w| {
+                        match_number(&norm(w)).is_some() || compound_prefix(w, &Tok::Other).is_some()
+                    });
+                    let chapter = || {
+                        parted.iter().skip(at + 1).take(2).any(|w| match_word(&norm(w)) == Some(Tok::Marker("chapter")))
+                    };
+                    number && (titled || chapter())
                 })
             });
         if let Some((name, end)) = hit {
@@ -1559,6 +1567,7 @@ const ITS: &str = "അതിന്റെ";
 /// Wordings around a verse number that hide what it means (live sermons
 /// 2026-12-28 and 2026-12-29).
 fn plain_verse_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
+    const MIDDLE: &[&str] = &["മധ്യ", "മധ്യം", "മദ്ധ്യം"];
     const LAST: &[&str] = &["അവസാനത്തെ", "അവസാന", "ഒടുവിലത്തെ"];
     let is_verse = |t: Option<&Tok>| matches!(t, Some(Tok::Marker(m)) if m.starts_with("verse"));
     let blank = || Tok::Word(String::new());
@@ -1573,9 +1582,37 @@ fn plain_verse_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
         {
             toks[i] = blank();
         }
-        // "ദിനവൃത്താന്ത ദിവസം പതിനഞ്ചാം അധ്യായം": "പുസ്തകം" misheard.
-        if words[i] == "ദിവസം" && toks[i - 1] == Tok::Word("chronicles".into()) && matches!(toks.get(i + 1), Some(Tok::Num(_))) {
+        // "മൂന്നാം അധ്യായം അതിന്റെ വാക്യം പതിനാറ്" (chapter 3, its verse 16).
+        if words[i] == ITS && is_verse(toks.get(i + 1)) && matches!(toks.get(i + 2), Some(Tok::Num(_))) {
+            toks[i] = blank();
+        }
+        // "ചാപ്റ്റർ ടു വാസ് വൺ" is "verse one"; elsewhere "വാസ്" is "was".
+        if words[i] == "വാസ്" && !toks[i.saturating_sub(4)..i].contains(&Tok::Marker("chapter")) {
+            toks[i] = Tok::Other;
+        }
+        // "ഏഴാം മധ്യ ഒമ്പതാമത്": "അധ്യായം" misheard as "middle".
+        if MIDDLE.contains(&words[i].as_str())
+            && matches!(&toks[i - 1], Tok::Num(n) if n.ordinal)
+            && (is_verse(toks.get(i + 2)) || matches!(toks.get(i + 1), Some(Tok::Num(n)) if n.ordinal))
+        {
+            toks[i] = Tok::Marker("chapter");
+        }
+        // "ദിനവൃത്താന്ത ദിവസം പതിനഞ്ചാം അധ്യായം", "ഉൽപ്പത്തി ദിവസം ഏഴാം":
+        // "പുസ്തകം" misheard.
+        if words[i] == DAY
+            && matches!(toks.get(i + 1), Some(Tok::Num(n)) if n.ordinal || toks[i - 1] == Tok::Word("chronicles".into()))
+            && is_book_name(&toks[i - 1])
+        {
             toks[i] = Tok::Word("book".into());
+        }
+        // "വചനമൊന്നും പറഞ്ഞില്ല" (said not any word) is not verse 1. "ഒന്നും
+        // രണ്ടും വാക്യങ്ങൾ" (verses 1 and 2) goes on with a number.
+        if words[i] == "ഒന്നും"
+            && matches!(&toks[i], Tok::Num(_))
+            && !matches!(toks[i - 1], Tok::Num(_))
+            && !matches!(toks.get(i + 1), Some(Tok::Num(_)))
+        {
+            toks[i] = Tok::Other;
         }
         // "അവസാനത്തെ നാല് വാക്യം" (the last four verses) is a count.
         let count = matches!(&toks[i], Tok::Num(n) if !n.ordinal && !n.and && !n.of) && is_verse(toks.get(i + 1));
@@ -2176,9 +2213,19 @@ pub fn rewrite(text: &str) -> (String, bool) {
             // number and another number belongs to the one after it, the
             // English way. "പതിനഞ്ചാം വാക്യം" (ordinal) is verse 15.
             let cardinal = |t: Option<&Tok>| matches!(t, Some(Tok::Num(n)) if !n.ordinal && !n.and);
-            let forward = m == "verse"
-                && cardinal(out.get(k + 1))
-                && cardinal(k.checked_sub(1).and_then(|p| out.get(p)));
+            // Languages mixed: "എട്ട് വേഴ്സ് ടു" (8 verse two).
+            let english = |t: Option<&Tok>| matches!(t, Some(Tok::Word(w)) if crate::numbers::parse(&[w.clone()], 0).is_some());
+            // "മൂന്നാം അധ്യായം വാക്യം പതിനാറ്" (third chapter, verse 16): the
+            // number before is the chapter's.
+            let after_chapter = k >= 2
+                && out[k - 2] == Tok::Marker("chapter")
+                && matches!(out[k - 1], Tok::Num(_))
+                && (matches!(out.get(k + 1), Some(Tok::Num(_))) || english(out.get(k + 1)));
+            let forward = m.starts_with("verse")
+                && (after_chapter
+                    || (m == "verse"
+                        && (cardinal(out.get(k + 1)) || english(out.get(k + 1)))
+                        && cardinal(k.checked_sub(1).and_then(|p| out.get(p)))));
             if !forward {
                 if let Some(start) = group_start(&out, k) {
                     let marker = out.remove(k);
@@ -2522,7 +2569,8 @@ pub fn bookless_reference(text: &str) -> Option<Bookless> {
     // chapter and verse remain.
     let kept: Vec<String> = split(text)
         .into_iter()
-        .filter(|w| !classify(w).iter().all(|(_, t)| *t == Tok::Other))
+        // "ഇരുപത്തി രണ്ടാം" keeps its first part.
+        .filter(|w| !classify(w).iter().all(|(w, t)| *t == Tok::Other && compound_prefix(w, t).is_none()))
         .collect();
     bookless_in(&rewrite(&kept.join(" ")).0)
 }
@@ -2963,4 +3011,103 @@ pub fn rescued_book(lost: &Bookless, other: &str) -> Option<u8> {
                 && (!lost.gospel || (40..=43).contains(&r.book))
         })
         .map(|r| r.book)
+}
+
+/// What is said right before a chapter and verse without a book. It decides
+/// whether they can belong to the book the sermon is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadIn {
+    /// The chapter comes first; a book name may have been cut off.
+    Nothing,
+    /// Ordinary speech: "ആയിരുന്നു ആറാം അധ്യായം" (it was. Chapter 6 ...), or
+    /// "its": "അതിന്റെ അഞ്ചാം അധ്യായം".
+    Speech,
+    /// Perhaps the name of a book that could not be made out.
+    Unclear,
+}
+
+/// How a sentence or a phrase ends in Malayalam. No book name does.
+const SPEECH_ENDINGS: &[&str] = &[
+    "യിരുന്നു", "യിരുന്ന", "ുന്നു", "ുന്ന", "ുന്നത്", "ുന്നുണ്ട്", "ുകയാണ്", "ാണ്", "ാണു", "ട്ടെ", "ട്ടേ", "ില്ല", "ില്ലേ", "ുമ്പോൾ", "ിട്ട്",
+    "ിട്ടുണ്ട്", "ുകയും", "ുവാൻ", "ണമേ", "ുണ്ട്", "ല്ലോ", "ാലോ", "ല്ലേ", "ച്ചു", "ിരിക്കും", "ാട്ടെ",
+];
+/// Words said between a sentence and a reference.
+const FILLERS: &[&str] = &["ഹാലേലുയ്യ", "ഹാലേലൂയ", "ഹാലേലൂയ്യ", "ഹാലുലിയ", "ഹാലുലുയ", "ആമേൻ", "ആമീൻ", "പിന്നെ", "അവിടെ", "ഇവിടെ", "അപ്പോൾ", "അപ്പൊ", "നമുക്ക്"];
+/// A word this close to a book's name (percent unlike) may be that book.
+const MAY_BE_BOOK: u32 = 45;
+
+/// See [`LeadIn`]. `None` when no chapter is named.
+pub fn lead_in(text: &str) -> Option<LeadIn> {
+    let (words, toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    let at = (0..toks.len()).find(|&i| match &toks[i] {
+        Tok::Num(n) => {
+            toks.get(i + 1) == Some(&Tok::Marker("chapter")) || (n.of && matches!(toks.get(i + 1), Some(Tok::Num(_))))
+        }
+        Tok::Marker("chapter") => matches!(toks.get(i + 1), Some(Tok::Num(_))),
+        _ => false,
+    })?;
+    // "ഇരുപത്തി ഏഴാം": the number begins a word earlier.
+    let mut end = at;
+    while end > 0 && (compound_prefix(&words[end - 1], &toks[end - 1]).is_some()) {
+        end -= 1;
+    }
+    // A title without its name: "<unclear> പുസ്തകം നാലാം അധ്യായം".
+    let near = end.saturating_sub(5);
+    if toks[near..end].iter().any(|t| matches!(t, Tok::Word(w) if matches!(w.as_str(), "book" | "letter" | "gospel")))
+        || words[near..end].iter().any(|w| is_prophecy(w) || w.ends_with("വിശേഷം"))
+    {
+        return Some(LeadIn::Unclear);
+    }
+    let its = end > 0 && words[end - 1] == ITS;
+    if its {
+        end -= 1;
+    }
+    let Some(last) = end.checked_sub(1) else {
+        return Some(if its { LeadIn::Speech } else { LeadIn::Nothing });
+    };
+    let w = &words[last];
+    if FILLERS.iter().any(|f| norm(f) == *w) || is_everyday(w) {
+        return Some(LeadIn::Speech);
+    }
+    if toks[last] != Tok::Other {
+        return Some(LeadIn::Unclear);
+    }
+    let like_book = |w: &str| sound_ranking(w, |_| true).is_some_and(|((unlike, ..), _)| unlike <= MAY_BE_BOOK);
+    let speech = its || SPEECH_ENDINGS.iter().any(|e| w.ends_with(e));
+    Some(if speech && !like_book(w) { LeadIn::Speech } else { LeadIn::Unclear })
+}
+
+/// The rest of a number that a pause cut in two: `before` ended in a round
+/// number ("… നാലാം അധ്യായം ഇരുപത്", chapter 4, 20) and `text` begins with
+/// what completes it ("ആറാം വാക്യം", or all of it again: "ഇരുപത്തിയാറ്").
+/// Gives the two as one reference, 4:26.
+pub fn finish_cut_number(before: &str, text: &str) -> Option<String> {
+    const TENS: &[(u32, &str)] = &[
+        (20, "ഇരുപത്തി"), (30, "മുപ്പത്തി"), (40, "നാല്പത്തി"), (50, "അമ്പത്തി"), (60, "അറുപത്തി"),
+        (70, "എഴുപത്തി"), (80, "എൺപത്തി"), (90, "തൊണ്ണൂറ്റി"), (100, "നൂറ്റി"),
+    ];
+    let mut kept = split(before);
+    let round = match_number(&norm(&kept.pop()?)).filter(|n| !n.and && !n.of)?.value;
+    // "മുപ്പത്തി" … after "നൂറ്റി" is part of a longer number: left alone.
+    if kept.last().is_some_and(|w| compound_prefix(w, &Tok::Other).is_some()) {
+        return None;
+    }
+    let (_, prefix) = TENS.iter().find(|(v, _)| *v == round)?;
+    let limit = if round == 100 { 100 } else { 10 };
+    let (mut words, mut toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    join_split_numbers(&mut words, &mut toks);
+    let Some(Tok::Num(n)) = toks.first() else { return None };
+    let alone = toks.len() == 1;
+    let verse = matches!(toks.get(1), Some(Tok::Marker(m)) if m.starts_with("verse"));
+    if !(alone || verse) {
+        return None;
+    }
+    let start = kept.join(" ");
+    if (1..limit).contains(&n.value) {
+        Some(format!("{start} {prefix} {text}"))
+    } else if (round + 1..round + limit).contains(&n.value) {
+        Some(format!("{start} {text}"))
+    } else {
+        None
+    }
 }
