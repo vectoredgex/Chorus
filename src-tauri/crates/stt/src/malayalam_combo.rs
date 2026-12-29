@@ -11,7 +11,14 @@
 //! accurate one writes the phrase before. Previews of that later phrase go
 //! out as [`TranscriptEvent::PartialAhead`], so they are never mistaken for
 //! part of the phrase still being written.
+//!
+//! On a slow computer the accurate engine can fall behind a speaker who
+//! hardly pauses. No sound is dropped then: the quick engine also takes one
+//! look at every finished phrase that has to wait, so a clear reference
+//! shows at once, and phrases without any reference are left in its wording
+//! until the accurate engine has caught up.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -26,7 +33,7 @@ use crate::ic_official::IcOfficial;
 use crate::parakeet::{load_recognizer_for, model_present_for, transcribe, SherpaModel, MALAYALAM_PARTIALS};
 use crate::provider::SttProvider;
 use crate::types::TranscriptEvent;
-use crate::whisper::{i16_to_f32, level_volume, merge_queued_finals, run_segmenter, Job};
+use crate::whisper::{i16_to_f32, level_volume, run_segmenter, Job};
 
 /// The quick engine.
 enum Fast {
@@ -79,6 +86,15 @@ impl std::fmt::Debug for MalayalamComboProvider {
 /// Audio of one phrase, with the phrase's number (from 1, in spoken order).
 type Phrase = (u64, Vec<i16>);
 
+/// Sound for the quick engine: a phrase so far, or a whole one that has to
+/// wait for the accurate engine.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    phrase: u64,
+    audio: Vec<i16>,
+    whole: bool,
+}
+
 /// Which phrases are finished, shared by the two engines.
 #[derive(Debug, Default)]
 struct Order {
@@ -88,6 +104,10 @@ struct Order {
     written: u64,
     /// The quick engine's previews of phrases not yet written.
     previews: Vec<(u64, String)>,
+    /// Its text of whole phrases that wait for the accurate engine.
+    whole: Vec<(u64, String)>,
+    /// The last preview of the newest written phrase.
+    behind: Option<(u64, String)>,
 }
 
 impl Order {
@@ -107,7 +127,26 @@ impl Order {
         }
         // Without a look at the phrase before, "First ..." could be missed
         // ahead of "John 3:16": say nothing until it is written.
-        Some(TranscriptEvent::PartialAhead { phrase, before: before?, transcript: text.to_string() })
+        Some(TranscriptEvent::PartialAhead { phrase, before: before?, transcript: text.to_string(), whole: false })
+    }
+
+    /// The event for the quick engine's text of a whole phrase that waits.
+    fn whole(&mut self, phrase: u64, text: &str) -> Option<TranscriptEvent> {
+        if phrase <= self.written {
+            return None;
+        }
+        self.whole.push((phrase, text.to_string()));
+        let before = self
+            .previews
+            .iter()
+            .rfind(|(p, _)| p + 1 == phrase)
+            .or_else(|| self.behind.as_ref().filter(|(p, _)| p + 1 == phrase))
+            .map(|(_, t)| t.clone());
+        self.previews.push((phrase, text.to_string()));
+        if text.is_empty() {
+            return None;
+        }
+        Some(TranscriptEvent::PartialAhead { phrase, before: before?, transcript: text.to_string(), whole: true })
     }
 
     /// The previews of every phrase up to `phrase` not yet written.
@@ -117,6 +156,10 @@ impl Order {
 
     fn finish(&mut self, phrase: u64) {
         self.written = self.written.max(phrase);
+        if let Some(last) = self.previews.iter().rfind(|(p, _)| *p == phrase) {
+            self.behind = Some(last.clone());
+        }
+        self.whole.retain(|(p, _)| *p > phrase);
         self.previews.retain(|(p, _)| *p > phrase);
     }
 }
@@ -128,7 +171,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Numbers the phrases and hands each piece of audio to its engine.
 fn sort_jobs(
     mut jobs: mpsc::Receiver<Job>,
-    to_fast: &std_mpsc::Sender<Phrase>,
+    to_fast: &std_mpsc::Sender<Look>,
     to_accurate: &std_mpsc::Sender<Phrase>,
     order: &Mutex<Order>,
 ) {
@@ -136,43 +179,113 @@ fn sort_jobs(
     while let Some(job) = jobs.blocking_recv() {
         // An engine that has stopped needs no more audio.
         let _ = match job {
-            Job::Partial(audio) => to_fast.send((phrase, audio)),
+            Job::Partial(audio) => to_fast.send(Look { phrase, audio, whole: false }).is_ok(),
             Job::Final(audio) => {
-                lock(order).spoken = phrase;
+                let waits = {
+                    let mut o = lock(order);
+                    o.spoken = phrase;
+                    o.written + 1 < phrase
+                };
+                if waits {
+                    let _ = to_fast.send(Look { phrase, audio: audio.clone(), whole: true });
+                }
                 phrase += 1;
-                to_accurate.send((phrase - 1, audio))
+                to_accurate.send((phrase - 1, audio)).is_ok()
             }
         };
     }
 }
 
-/// The next finished phrase. Phrases waiting behind it are joined on; those
-/// that do not fit are left for the next turn.
-fn next_phrase(rx: &std_mpsc::Receiver<Phrase>, left: &mut Option<Phrase>) -> Option<Phrase> {
-    let (first, audio) = match left.take() {
-        Some(p) => p,
-        None => rx.recv().ok()?,
-    };
-    let mut newest = first;
-    let queued = rx
-        .try_iter()
-        .map(|(p, a)| {
-            newest = p;
-            Job::Final(a)
-        })
-        .collect();
-    match merge_queued_finals(audio, queued) {
-        (merged, Some(Job::Final(rest))) => {
-            *left = Some((newest, rest));
-            Some((first, merged))
+/// Short phrases waiting together are joined up to this length. Longer
+/// pieces take the accurate engine more time per second of sound (live test
+/// 2026-12-29: 0.6 s at 5 s, 1.05 s at 16 s), so it would never catch up.
+const JOIN_MAX_SAMPLES: usize = 16_000 * 10;
+/// Silence between joined phrases.
+const JOIN_GAP_SAMPLES: usize = 16_000 * 3 / 10;
+/// With more sound than this waiting, phrases in which the quick engine
+/// heard no part of a reference keep its wording.
+const BEHIND_SAMPLES: usize = 16_000 * 15;
+/// With more than this waiting, all of them do.
+const FAR_BEHIND_SAMPLES: usize = 16_000 * 45;
+
+/// What the accurate engine does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// Write this sound, up to the phrase with this number.
+    Listen(Phrase),
+    /// Too far behind: this phrase keeps the quick engine's text.
+    Keep(u64, String),
+}
+
+/// Finished phrases that wait for the accurate engine. None is dropped.
+#[derive(Debug, Default)]
+struct Waiting(VecDeque<Phrase>);
+
+impl Waiting {
+    fn next(&mut self, rx: &std_mpsc::Receiver<Phrase>, order: &Mutex<Order>) -> Option<Next> {
+        if self.0.is_empty() {
+            self.0.push_back(rx.recv().ok()?);
         }
-        (merged, _) => Some((newest, merged)),
+        self.0.extend(rx.try_iter());
+        let samples: usize = self.0.iter().map(|(_, a)| a.len()).sum();
+        let (mut phrase, mut audio) = self.0.pop_front()?;
+        if let Some(text) = Self::good_enough(phrase, samples, order) {
+            return Some(Next::Keep(phrase, text));
+        }
+        while let Some((_, more)) = self.0.front() {
+            if audio.len() + JOIN_GAP_SAMPLES + more.len() > JOIN_MAX_SAMPLES {
+                break;
+            }
+            let (p, more) = self.0.pop_front()?;
+            audio.resize(audio.len() + JOIN_GAP_SAMPLES, 0);
+            audio.extend(more);
+            phrase = p;
+        }
+        Some(Next::Listen((phrase, audio)))
+    }
+
+    /// The quick engine's text of `phrase`, when `samples` of waiting sound
+    /// are too much to write it again.
+    fn good_enough(phrase: u64, samples: usize, order: &Mutex<Order>) -> Option<String> {
+        if samples <= BEHIND_SAMPLES {
+            return None;
+        }
+        let text = lock(order).whole.iter().find(|(p, _)| *p == phrase).map(|(_, t)| t.clone())?;
+        (samples > FAR_BEHIND_SAMPLES || !chorus_refparse::malayalam::has_reference_words(&text)).then_some(text)
+    }
+}
+
+/// Sound waiting for the quick engine: every whole phrase, but only the
+/// newest look at the phrase being spoken.
+#[derive(Debug, Default)]
+struct Looks {
+    whole: VecDeque<Look>,
+    so_far: Option<Look>,
+}
+
+impl Looks {
+    fn next(&mut self, rx: &std_mpsc::Receiver<Look>) -> Option<Look> {
+        if self.whole.is_empty() && self.so_far.is_none() {
+            self.add(rx.recv().ok()?);
+        }
+        while let Ok(look) = rx.try_recv() {
+            self.add(look);
+        }
+        self.whole.pop_front().or_else(|| self.so_far.take())
+    }
+
+    fn add(&mut self, look: Look) {
+        if look.whole {
+            self.whole.push_back(look);
+        } else {
+            self.so_far = Some(look);
+        }
     }
 }
 
 /// Writes previews of whatever is being said now.
 fn run_fast(
-    rx: &std_mpsc::Receiver<Phrase>,
+    rx: &std_mpsc::Receiver<Look>,
     fast: &Mutex<Fast>,
     order: &Mutex<Order>,
     events: &mpsc::Sender<TranscriptEvent>,
@@ -182,18 +295,20 @@ fn run_fast(
     // When the next look may start while the accurate engine is writing:
     // half the time is left to it, so it is not slowed down much.
     let mut rest_until = Instant::now();
-    while let Ok(mut job) = rx.recv() {
-        while let Ok(newer) = rx.try_recv() {
-            job = newer;
-        }
+    let mut looks = Looks::default();
+    while let Some(Look { phrase, audio: audio_i16, whole }) = looks.next(rx) {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
-        let (phrase, audio_i16) = job;
         {
             let o = lock(order);
             let busy = o.written < o.spoken;
-            if phrase <= o.spoken || (busy && (take_turns || Instant::now() < rest_until)) {
+            let skip = if whole {
+                take_turns || phrase <= o.written
+            } else {
+                phrase <= o.spoken || (busy && (take_turns || Instant::now() < rest_until))
+            };
+            if skip {
                 continue;
             }
         }
@@ -207,10 +322,14 @@ fn run_fast(
         rest_until = Instant::now() + took;
         // Sent under the lock, so it cannot slip behind its own final.
         let mut o = lock(order);
-        let event = o.preview(phrase, &text, duration_s);
+        let event = if whole { o.whole(phrase, &text) } else { o.preview(phrase, &text, duration_s) };
         log::info!(
             "[ML-Combo] fast {duration_s:.1}s audio in {took:.1?}{}: \"{text}\"",
-            if matches!(event, Some(TranscriptEvent::PartialAhead { .. })) { " (ahead)" } else { "" }
+            match event {
+                _ if whole => " (whole)",
+                Some(TranscriptEvent::PartialAhead { .. }) => " (ahead)",
+                _ => "",
+            }
         );
         if let Some(event) = event {
             if matches!(event, TranscriptEvent::Partial { .. }) {
@@ -269,11 +388,29 @@ fn run_accurate(
     events: &mpsc::Sender<TranscriptEvent>,
     cancelled: &AtomicBool,
 ) {
-    let mut left = None;
-    while let Some((phrase, audio_i16)) = next_phrase(rx, &mut left) {
+    let mut waiting = Waiting::default();
+    while let Some(next) = waiting.next(rx, order) {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
+        let (phrase, audio_i16) = match next {
+            Next::Listen(p) => p,
+            Next::Keep(phrase, text) => {
+                log::info!("[ML-Combo] behind, quick text kept: \"{text}\"");
+                let _ = events.blocking_send(TranscriptEvent::Phrase(phrase));
+                if !text.is_empty() {
+                    let _ = events.blocking_send(TranscriptEvent::Final {
+                        words: Vec::new(),
+                        transcript: text,
+                        confidence: 0.7,
+                        speech_final: true,
+                    });
+                }
+                let _ = events.blocking_send(TranscriptEvent::UtteranceEnd);
+                lock(order).finish(phrase);
+                continue;
+            }
+        };
         let mut audio = i16_to_f32(&audio_i16);
         level_volume(&mut audio);
         #[expect(clippy::cast_precision_loss, reason = "audio sample count fits in f64")]
@@ -422,8 +559,8 @@ mod tests {
     fn kind(e: Option<TranscriptEvent>) -> String {
         match e {
             Some(TranscriptEvent::Partial { transcript, .. }) => format!("now {transcript}"),
-            Some(TranscriptEvent::PartialAhead { phrase, before, transcript }) => {
-                format!("ahead {phrase} {before}>{transcript}")
+            Some(TranscriptEvent::PartialAhead { phrase, before, transcript, whole }) => {
+                format!("{} {phrase} {before}>{transcript}", if whole { "whole" } else { "ahead" })
             }
             _ => "nothing".into(),
         }
@@ -449,19 +586,78 @@ mod tests {
     }
 
     #[test]
-    fn waiting_phrases_are_joined_under_the_newest_number() {
+    fn a_whole_phrase_that_waits_is_looked_at_once() {
+        let mut o = Order::default();
+        o.preview(1, "a", 1.0);
+        o.spoken = 2;
+        assert_eq!(kind(o.whole(2, "b")), "whole 2 a>b");
+        o.finish(2);
+        assert_eq!(kind(o.whole(3, "c")), "whole 3 b>c", "the phrase before is already written");
+        assert_eq!(kind(o.whole(2, "b")), "nothing", "written meanwhile");
+    }
+
+    #[test]
+    fn whole_phrases_are_never_skipped() {
         let (tx, rx) = std_mpsc::channel();
-        for p in 1..=3 {
-            tx.send((p, vec![1; 16_000])).unwrap();
+        for (phrase, whole) in [(2, false), (2, true), (3, false), (3, true), (4, false), (4, false)] {
+            tx.send(Look { phrase, audio: vec![], whole }).unwrap();
         }
-        let mut left = None;
-        let (phrase, audio) = next_phrase(&rx, &mut left).unwrap();
-        assert!(phrase == 3 && audio.len() >= 48_000 && left.is_none());
-        // Too long to join: the rest waits, still counted as unwritten.
-        tx.send((4, vec![1; 16_000])).unwrap();
-        tx.send((5, vec![1; 16_000 * 60])).unwrap();
-        assert_eq!(next_phrase(&rx, &mut left).unwrap().0, 4);
-        assert_eq!(next_phrase(&rx, &mut left).unwrap().0, 5);
+        drop(tx);
+        let mut looks = Looks::default();
+        let seen: Vec<_> = std::iter::from_fn(|| looks.next(&rx)).map(|l| (l.phrase, l.whole)).collect();
+        assert_eq!(seen, [(2, true), (3, true), (4, false)]);
+    }
+
+    fn seconds(p: u64, s: usize) -> Phrase {
+        (p, vec![1; 16_000 * s])
+    }
+
+    fn heard(next: Option<Next>) -> (u64, usize) {
+        match next {
+            Some(Next::Listen((p, a))) => (p, a.iter().filter(|&&x| x == 1).count() / 16_000),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_waiting_sound_is_dropped_however_far_behind() {
+        let (tx, rx) = std_mpsc::channel();
+        for p in 1..=40 {
+            tx.send(seconds(p, 3)).unwrap();
+        }
+        drop(tx);
+        let (order, mut w) = (Mutex::new(Order::default()), Waiting::default());
+        let (mut total, mut newest) = (0, 0);
+        while let Some(next) = w.next(&rx, &order) {
+            let (p, s) = heard(Some(next));
+            assert!(p > newest && s <= 10);
+            (total, newest) = (total + s, p);
+        }
+        assert_eq!((total, newest), (120, 40));
+    }
+
+    #[test]
+    fn short_phrases_are_joined_and_long_ones_stand_alone() {
+        let (tx, rx) = std_mpsc::channel();
+        for (p, s) in [(1, 1), (2, 1), (3, 10), (4, 2)] {
+            tx.send(seconds(p, s)).unwrap();
+        }
+        let (order, mut w) = (Mutex::new(Order::default()), Waiting::default());
+        assert_eq!(heard(w.next(&rx, &order)), (2, 2));
+        assert_eq!(heard(w.next(&rx, &order)), (3, 10));
+        assert_eq!(heard(w.next(&rx, &order)), (4, 2));
+    }
+
+    #[test]
+    fn when_behind_only_talk_keeps_the_quick_text() {
+        const TALK: &str = "നമുക്ക് പ്രാർത്ഥിക്കാം";
+        const LUKE: &str = "ലൂക്കോസ് ആറാം അധ്യായം നാല്പത്തിയാറാം വാക്യം";
+        let order = Mutex::new(Order { whole: vec![(1, TALK.into()), (2, LUKE.into())], ..Order::default() });
+        let keeps = |p, s: usize| Waiting::good_enough(p, 16_000 * s, &order).is_some();
+        assert!(!keeps(1, 10) && !keeps(2, 10));
+        assert!(keeps(1, 20) && !keeps(2, 20));
+        assert!(keeps(1, 50) && keeps(2, 50));
+        assert!(!keeps(3, 50), "no quick text: the accurate engine writes it");
     }
 
     #[test]
@@ -474,7 +670,8 @@ mod tests {
         let ((ft, fr), (at, ar)) = (std_mpsc::channel(), std_mpsc::channel());
         let order = Mutex::new(Order::default());
         sort_jobs(jobs, &ft, &at, &order);
-        assert_eq!(fr.try_iter().collect::<Vec<_>>(), [(1, vec![1]), (2, vec![3])]);
+        let looks: Vec<_> = fr.try_iter().map(|l| (l.phrase, l.audio, l.whole)).collect();
+        assert_eq!(looks, [(1, vec![1], false), (2, vec![3], false), (2, vec![4], true)], "phrase 2 has to wait");
         assert_eq!(ar.try_iter().collect::<Vec<_>>(), [(1, vec![2]), (2, vec![4])]);
         assert_eq!(lock(&order).spoken, 2);
     }

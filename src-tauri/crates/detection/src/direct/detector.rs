@@ -598,6 +598,9 @@ const BOOKLESS_MIN_SIZE: usize = 15;
 /// Counted from one finished text to the next, so it includes the time the
 /// next piece takes to say and to write (up to 5 s in the live tests).
 const ML_JOIN_GAP: std::time::Duration = std::time::Duration::from_secs(8);
+/// The same when the next piece says "its …" ("അതിന്റെ പതിനഞ്ചാം വാക്യം"):
+/// that points back to the chapter by itself.
+const ML_JOIN_GAP_ITS: std::time::Duration = std::time::Duration::from_secs(20);
 
 
 impl DirectDetector {
@@ -851,7 +854,9 @@ impl DirectDetector {
             .ml_carry
             .as_ref()
             .filter(|(start, at)| {
-                at.elapsed() <= ML_JOIN_GAP
+                let says_its = chorus_refparse::malayalam::begins_with_its(text)
+                    && chorus_refparse::malayalam::names_chapter(start);
+                at.elapsed() <= if says_its { ML_JOIN_GAP_ITS } else { ML_JOIN_GAP }
                     && !chorus_refparse::malayalam::asks_for_next_verse(text)
                     && !chorus_refparse::malayalam::stands_alone(start, text)
             })
@@ -3245,6 +3250,25 @@ mod tests {
         let found = d.detect_utterance("മൂന്നാം വാക്യം", true);
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].verse_ref.chapter, found[0].verse_ref.verse_start), (6, 3));
+    }
+
+    #[test]
+    fn malayalam_its_verse_after_a_long_pause() {
+        // Live sermon 2026-12-28: 11 s between the chapter and its verse.
+        let mut d = DirectDetector::new();
+        d.detect_utterance("ആവർത്തന പുസ്തകം പതിനേഴാം അദ്ധ്യായം നൽകി", true);
+        let (_, at) = d.ml_carry.as_mut().expect("carried on");
+        *at = at.checked_sub(std::time::Duration::from_secs(11)).unwrap();
+        let found = d.detect_utterance("അതിൻ്റെ പതിനഞ്ച് മുതലുള്ള വാക്യം ഒന്ന് വായിച്ചെടുക്കണം", true);
+        assert_eq!(found.len(), 1);
+        let v = &found[0].verse_ref;
+        assert_eq!((v.book_number, v.chapter, v.verse_start), (5, 17, 15));
+    }
+
+    #[test]
+    fn malayalam_chapter_said_twice_is_not_a_verse() {
+        let shown = ml_session(&["ഉൽപ്പത്തി പുസ്തകം ട്വന്റി വൺ ഇരുപത്തി ഒന്നിന്റെ തുടക്കത്തിൽ ഒരു വർഷം കഴിഞ്ഞപ്പോൾ എങ്ങനെയാണ് ട്വന്റി വൺ ഒന്നാമത്തെ വാക്യം"]);
+        assert_eq!(shown, ["1 21:1"]);
     }
 
     #[test]

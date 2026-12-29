@@ -17,6 +17,12 @@ use crate::malayalam_quotes::Ref;
 const PHRASES: usize = 4;
 /// Words of a verse left behind may be written down this much later.
 const LEFT_WAIT: Duration = Duration::from_secs(40);
+/// Words heard this long before the button is pressed still count: it may be
+/// pressed while the verse is being read. Older ones are done with.
+const BEFORE_PRESS: Duration = Duration::from_secs(8);
+/// The button is often pressed just before the passage comes up: a new
+/// chapter this soon after it does not switch it off.
+const SETTLE: Duration = Duration::from_secs(20);
 
 #[derive(Debug)]
 struct Phrase {
@@ -24,6 +30,8 @@ struct Phrase {
     sounds: Vec<char>,
     /// How much of it belongs to verses already left.
     used: usize,
+    /// When its words last changed.
+    heard: Instant,
 }
 
 /// Follows someone reading a passage aloud.
@@ -35,11 +43,15 @@ pub struct ReadAlong {
     current: Option<Ref>,
     phrases: Vec<Phrase>,
     left: Vec<(Ref, Instant)>,
+    /// When the operator switched it on.
+    pressed: Option<Instant>,
+    /// Phrases before this one were over when it was switched on.
+    from: u64,
 }
 
 impl ReadAlong {
     pub const fn new() -> Self {
-        Self { on: false, until: None, current: None, phrases: Vec::new(), left: Vec::new() }
+        Self { on: false, until: None, current: None, phrases: Vec::new(), left: Vec::new(), pressed: None, from: 0 }
     }
 
     pub const fn is_on(&self) -> bool {
@@ -50,13 +62,23 @@ impl ReadAlong {
     pub fn restart(&mut self) {
         self.phrases.clear();
         self.left.clear();
-        self.switch(false);
+        self.from = 0;
+        self.switch(false, Instant::now());
     }
 
     /// The operator's button. By hand it goes on to the end of the chapter.
-    pub fn switch(&mut self, on: bool) {
+    pub fn switch(&mut self, on: bool, now: Instant) {
         self.on = on;
         self.until = None;
+        self.pressed = on.then_some(now);
+        if on {
+            // What was read before does not move it on (live sermon
+            // 2026-12-28: a verse read 20 s earlier did, at once).
+            if let Some(old) = self.phrases.iter().rfind(|p| now.duration_since(p.heard) > BEFORE_PRESS) {
+                self.from = old.id + 1;
+            }
+            self.phrases.retain(|p| p.id >= self.from);
+        }
     }
 
     /// A verse was put on screen by hand, maybe one that was read before.
@@ -76,6 +98,8 @@ impl ReadAlong {
         if last.is_some() {
             self.on = true;
             self.until = last;
+        } else if self.pressed.is_some_and(|at| now.duration_since(at) < SETTLE) {
+            self.until = None;
         } else if self.current.is_some_and(|c| (c.0, c.1) != (verse.0, verse.1))
             || self.until.is_some_and(|u| verse.2 > u)
         {
@@ -95,18 +119,21 @@ impl ReadAlong {
     }
 
     /// What is heard: a preview or the finished text of `phrase`.
-    pub fn hear(&mut self, phrase: u64, text: &str) {
-        if !has_malayalam(text) {
+    pub fn hear(&mut self, phrase: u64, text: &str, now: Instant) {
+        if phrase < self.from || !has_malayalam(text) {
             return;
         }
         let sounds = outline(text);
         if let Some(p) = self.phrases.iter_mut().find(|p| p.id == phrase) {
             p.used = p.used.min(sounds.len());
-            p.sounds = sounds;
+            if p.sounds != sounds {
+                p.sounds = sounds;
+                p.heard = now;
+            }
             return;
         }
         let at = self.phrases.partition_point(|p| p.id < phrase);
-        self.phrases.insert(at, Phrase { id: phrase, sounds, used: 0 });
+        self.phrases.insert(at, Phrase { id: phrase, sounds, used: 0, heard: now });
         if self.phrases.len() > PHRASES {
             self.phrases.remove(0);
         }
@@ -148,7 +175,7 @@ mod tests {
     }
 
     fn read(r: &mut ReadAlong, phrase: u64, text: &str, now: Instant) -> Option<i32> {
-        r.hear(phrase, text);
+        r.hear(phrase, text, now);
         r.next(&index(), now).map(|v| v.2)
     }
 
@@ -159,7 +186,7 @@ mod tests {
         assert_eq!(read(&mut r, 1, V3, t), None, "switched off");
         r = ReadAlong::new();
         r.note_shown((19, 126, 3), None, t);
-        r.switch(true);
+        r.switch(true, t);
         assert_eq!(read(&mut r, 1, "യഹോവ ഞങ്ങളിൽ വങ്കാര്യങ്ങളെ", t), None, "half way");
         assert_eq!(read(&mut r, 1, V3, t), Some(4));
         assert_eq!(read(&mut r, 1, V3, t), None, "the same words again");
@@ -185,9 +212,40 @@ mod tests {
     fn another_passage_switches_it_off() {
         let (mut r, t) = (ReadAlong::new(), Instant::now());
         r.note_shown((19, 126, 3), None, t);
-        r.switch(true);
-        r.note_shown((43, 3, 16), None, t);
+        r.switch(true, t);
+        r.note_shown((43, 3, 16), None, t + Duration::from_secs(60));
         assert!(!r.is_on());
+    }
+
+    #[test]
+    fn a_verse_read_before_the_press_does_not_count() {
+        let (mut r, t) = (ReadAlong::new(), Instant::now());
+        let after = |s| t + Duration::from_secs(s);
+        r.note_shown((19, 126, 3), None, t);
+        r.hear(1, V3, t);
+        r.switch(true, after(20));
+        assert_eq!(read(&mut r, 2, "കുറെ വാക്കുകൾ കൂടി", after(21)), None);
+        assert_eq!(read(&mut r, 1, V3, after(22)), None, "written down late by the slower engine");
+        assert_eq!(read(&mut r, 3, V3, after(30)), Some(4), "read again");
+    }
+
+    #[test]
+    fn pressed_while_the_verse_is_being_read() {
+        let (mut r, t) = (ReadAlong::new(), Instant::now());
+        r.note_shown((19, 126, 3), None, t);
+        r.hear(1, "യഹോവ ഞങ്ങളിൽ വങ്കാര്യങ്ങളെ", t);
+        r.switch(true, t + Duration::from_secs(1));
+        assert_eq!(read(&mut r, 1, V3, t + Duration::from_secs(3)), Some(4));
+    }
+
+    #[test]
+    fn pressed_just_before_the_passage_comes_up() {
+        let (mut r, t) = (ReadAlong::new(), Instant::now());
+        r.note_shown((43, 3, 16), None, t);
+        r.switch(true, t);
+        r.note_shown((19, 126, 3), None, t + Duration::from_secs(2));
+        assert!(r.is_on());
+        assert_eq!(read(&mut r, 1, V3, t + Duration::from_secs(9)), Some(4));
     }
 
     #[test]

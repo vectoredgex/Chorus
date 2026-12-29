@@ -615,8 +615,8 @@ pub async fn start_transcription(
                 let mut early = early.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (transcript, is_final, phrase) = match heard {
                     Heard::Text { transcript, is_final, phrase } => (transcript, is_final, phrase),
-                    Heard::Ahead { phrase, before, transcript } => {
-                        run_early_detection(&app_clone, &mut early, phrase, &before, &transcript);
+                    Heard::Ahead { phrase, before, transcript, whole } => {
+                        run_early_detection(&app_clone, &mut early, phrase, &before, &transcript, whole);
                         return;
                     }
                 };
@@ -712,9 +712,17 @@ pub async fn start_transcription(
                 TranscriptEvent::Phrase(n) => phrase = n,
                 // Not shown as text: the transcript panel is still on the
                 // phrase before.
-                TranscriptEvent::PartialAhead { phrase, before, transcript } => {
+                TranscriptEvent::PartialAhead { phrase, before, transcript, whole } => {
                     log::info!("[LAT] ahead t={} {:?}", epoch_ms(), truncate_safe(&transcript, 60));
-                    let _ = detect_tx.try_send(Heard::Ahead { phrase, before, transcript });
+                    let heard = Heard::Ahead { phrase, before, transcript, whole };
+                    if whole {
+                        // The only look at the end of that phrase: never left out.
+                        if detect_tx.send(heard).await.is_err() {
+                            break;
+                        }
+                    } else {
+                        let _ = detect_tx.try_send(heard);
+                    }
                 }
                 TranscriptEvent::UtteranceEnd => {}
                 TranscriptEvent::SpeechStarted => {
@@ -764,7 +772,7 @@ fn start_detection_afresh(app: &AppHandle) {
 enum Heard {
     Text { transcript: String, is_final: bool, phrase: u64 },
     /// A preview of a phrase while the one before it is still being written.
-    Ahead { phrase: u64, before: String, transcript: String },
+    Ahead { phrase: u64, before: String, transcript: String, whole: bool },
 }
 
 /// Looks for a verse in a preview that runs ahead of the finished text.
@@ -775,9 +783,14 @@ fn run_early_detection(
     phrase: u64,
     before: &str,
     transcript: &str,
+    whole: bool,
 ) {
     let t0 = std::time::Instant::now();
-    let refs = early.hear(phrase, before, transcript);
+    if early.is_late(phrase) {
+        // Something said later is on screen already.
+        return;
+    }
+    let refs = early.hear(phrase, before, transcript, whole);
     let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
     let next = verse_read_next(app, transcript, phrase, !refs.is_empty(), Look::Early { before });
     let by_words = refs.is_empty();
@@ -1095,7 +1108,7 @@ fn with_reading<T>(app: &AppHandle, use_it: impl FnOnce(&mut rhema_detection::Re
 /// The operator's "Reading" button.
 #[tauri::command(async)]
 pub fn set_read_along(app: AppHandle, on: bool) {
-    with_reading(&app, |r| r.switch(on));
+    with_reading(&app, |r| r.switch(on, std::time::Instant::now()));
 }
 
 /// The next verse of a passage being read aloud, once the one on screen was
@@ -1118,7 +1131,7 @@ fn verse_read_next(
         _ => phrase,
     };
     let (book, chapter, verse) = with_reading(app, |r| {
-        r.hear(phrase, transcript);
+        r.hear(phrase, transcript, now);
         if named { None } else { r.next(index, now) }
     })??;
     log::info!("[READ-ALONG] read to the end, going on to book {book} {chapter}:{verse}");

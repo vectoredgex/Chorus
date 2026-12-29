@@ -38,8 +38,10 @@ impl EarlyListener {
     }
 
     /// Complete references in a preview of `phrase`. `before` is the latest
-    /// preview of the phrase before it.
-    pub fn hear(&mut self, phrase: u64, before: &str, text: &str) -> Vec<Detection> {
+    /// preview of the phrase before it. `whole`: the phrase is over and this
+    /// is all of it, so its numbers can no longer grow and one look will do
+    /// (all logs up to 2026-12-29: 58 of 59 such looks were right).
+    pub fn hear(&mut self, phrase: u64, before: &str, text: &str, whole: bool) -> Vec<Detection> {
         if phrase != self.phrase {
             self.phrase = phrase;
             self.confirmer = PartialConfirmer::new();
@@ -54,7 +56,7 @@ impl EarlyListener {
                 found.retain(|d| joined.contains(&key(&d.verse_ref)));
             }
         }
-        self.confirmer.filter_settled(found, false, &settled)
+        self.confirmer.filter_settled(found, whole, &settled)
     }
 
     /// `found`, heard early in `phrase`, is going on screen.
@@ -128,22 +130,29 @@ mod tests {
     #[test]
     fn full_reference_shows_after_two_looks() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE).is_empty());
-        assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE)), [(42, 6, 46)]);
+        assert!(e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE, false).is_empty());
+        assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE, false)), [(42, 6, 46)]);
+    }
+
+    #[test]
+    fn one_look_at_a_whole_phrase_is_enough() {
+        let mut e = EarlyListener::new();
+        assert_eq!(refs(&e.hear(2, "", LUKE, true)), [(42, 6, 46)]);
+        assert!(!refs(&e.hear(3, "ഒന്നാം", JOHN, true)).contains(&(43, 3, 16)), "may be 1 John");
     }
 
     #[test]
     fn looks_at_two_phrases_do_not_confirm_each_other() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "", LUKE).is_empty());
-        assert!(e.hear(3, "", LUKE).is_empty());
+        assert!(e.hear(2, "", LUKE, false).is_empty());
+        assert!(e.hear(3, "", LUKE, false).is_empty());
     }
 
     #[test]
     fn verse_without_its_book_waits() {
         let mut e = EarlyListener::new();
         for _ in 0..3 {
-            assert!(e.hear(2, LUKE, "നാല്പത്തിയേഴാം വാക്യം").is_empty());
+            assert!(e.hear(2, LUKE, "നാല്പത്തിയേഴാം വാക്യം", false).is_empty());
         }
     }
 
@@ -151,7 +160,7 @@ mod tests {
     fn numbered_book_cut_by_a_pause_waits() {
         let mut e = EarlyListener::new();
         for _ in 0..3 {
-            assert!(!refs(&e.hear(2, "ഒന്നാം", JOHN)).contains(&(43, 3, 16)));
+            assert!(!refs(&e.hear(2, "ഒന്നാം", JOHN, false)).contains(&(43, 3, 16)));
         }
     }
 

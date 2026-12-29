@@ -23,10 +23,12 @@ pub enum TranscriptEvent {
     },
     /// A preview of phrase number `phrase` while an earlier phrase is still
     /// being written. `before` is the last preview of the phrase before it.
+    /// `whole`: the phrase is over, this is all of it.
     PartialAhead {
         phrase: u64,
         before: String,
         transcript: String,
+        whole: bool,
     },
     /// The partials and finals that follow belong to this phrase. Sent only
     /// by engines that also send `PartialAhead`.
