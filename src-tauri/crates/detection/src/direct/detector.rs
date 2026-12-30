@@ -702,6 +702,14 @@ impl DirectDetector {
         self.make_direct_detection(&vr, confidence, heard, 0, heard.len())
     }
 
+    /// Makes this the current verse again, also as it stood before the phrase
+    /// being read: "the next verse" in the text to come goes on from here.
+    pub fn go_on_from(&mut self, book: i32, chapter: i32, verse: i32) {
+        let vr = VerseRef { book_number: book, book_name: String::new(), chapter, verse_start: verse, verse_end: None };
+        self.chorus.set_last(Some(to_chorus_ref(&vr)));
+        self.chorus_snapshot = self.chorus.last();
+    }
+
     /// Malayalam finals: start, feed or drop a bookless reference.
     /// `joined` is the final read with any carried start; `text` the final
     /// alone. Returns detections and whether a bookless reference started.
@@ -3389,6 +3397,17 @@ mod tests {
     }
 
     /// Mentioning another book must not make "next verse" forget its place.
+    // A preview has shown "the next verse" already: the finished text of the
+    // same phrase must not go on once more.
+    #[test]
+    fn malayalam_next_verse_goes_on_from_where_it_is_told() {
+        let mut d = DirectDetector::new();
+        d.note_read_out(4, 13, 30, "", 0.88);
+        d.go_on_from(4, 13, 29);
+        let found = d.detect_utterance("അടുത്ത വാക്യം ഒന്ന് വായിച്ചാട്ടെ", true);
+        assert_eq!(found.last().map(|f| (f.verse_ref.book_number, f.verse_ref.chapter, f.verse_ref.verse_start)), Some((4, 13, 30)));
+    }
+
     #[test]
     fn malayalam_next_verse_after_a_book_is_mentioned() {
         assert_eq!(

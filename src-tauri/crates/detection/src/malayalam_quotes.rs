@@ -39,8 +39,11 @@ pub struct MalayalamQuotes {
     last_final: Option<(String, Instant)>,
     /// The verse number heard last.
     number: Option<(i32, Instant)>,
-    /// What the previous preview of this phrase matched.
+    /// What the previous preview of the phrase being written matched, and the
+    /// previous one running ahead of it. The two come in turns, so one must
+    /// not make the other forget.
     preview: Option<Ref>,
+    ahead: Option<Ref>,
     announced: VecDeque<(Ref, Instant)>,
     /// The verse on screen, which the speaker may read on from.
     current: Option<(Ref, Instant)>,
@@ -48,7 +51,7 @@ pub struct MalayalamQuotes {
 
 impl MalayalamQuotes {
     pub const fn new() -> Self {
-        Self { last_final: None, number: None, preview: None, announced: VecDeque::new(), current: None }
+        Self { last_final: None, number: None, preview: None, ahead: None, announced: VecDeque::new(), current: None }
     }
 
     /// Whether a verse just read out shows that a reference to `verse` was
@@ -113,7 +116,7 @@ impl MalayalamQuotes {
             if is_final { None } else { found.as_ref().map(key) },
         );
         let m = found?;
-        if !is_final && seen_before != Some(key(&m)) {
+        if !is_final && seen_before != Some(key(&m)) && self.ahead != Some(key(&m)) {
             return None;
         }
         self.announced.push_back((key(&m), now));
@@ -128,7 +131,9 @@ impl MalayalamQuotes {
         let last_final = self.last_final.replace((before.to_string(), now));
         // The number may have changed in the phrase not written yet.
         let number = self.number.take();
+        std::mem::swap(&mut self.preview, &mut self.ahead);
         let found = self.hear(index, text, false, now);
+        std::mem::swap(&mut self.preview, &mut self.ahead);
         self.last_final = last_final;
         self.number = number;
         found
@@ -184,6 +189,18 @@ mod tests {
         assert_eq!(hear(&mut q, MORE, false, t), None);
         assert_eq!(hear(&mut q, MORE, false, t), Some((40, 7, 24)));
         assert_eq!(hear(&mut q, MORE, true, t), None);
+    }
+
+    // Live sermon 2026-12-30, Numbers 14:9: a phrase and the one after it are
+    // previewed in turns, and each forgot what the other had seen.
+    #[test]
+    fn previews_of_two_phrases_in_turns() {
+        const OTHER: &str = "ഒരു പ്രത്യേകമായ സാഹചര്യത്തിലാണ് ഇത് പറയുന്നത്";
+        let (mut q, t) = (MalayalamQuotes::new(), Instant::now());
+        let early = |q: &mut MalayalamQuotes, text: &str| q.hear_early(&index(), OTHER, text, t).as_ref().map(key);
+        assert_eq!(early(&mut q, MORE), None);
+        assert_eq!(hear(&mut q, OTHER, false, t), None);
+        assert_eq!(early(&mut q, MORE), Some((40, 7, 24)));
     }
 
     #[test]

@@ -388,6 +388,9 @@ pub async fn start_transcription(
     };
 
     with_reading(&app, rhema_detection::ReadAlong::restart);
+    if let Ok(mut passage) = PASSAGE.lock() {
+        passage.restart();
+    }
 
     // ── 3. Prepare channels ─────────────────────────────────────────────
     let (audio_send_tx, audio_send_rx) = crossbeam_channel::bounded::<Vec<i16>>(WAITING_SOUND);
@@ -790,13 +793,17 @@ fn run_early_detection(
         // Something said later is on screen already.
         return;
     }
+    if let Ok(mut passage) = PASSAGE.lock() {
+        passage.begin(phrase, transcript, t0);
+    }
     let refs = early.hear(phrase, before, transcript, whole);
     let before_known = before.is_some();
     let before = before.unwrap_or_default();
     let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
-    let next = verse_read_next(app, transcript, phrase, !refs.is_empty(), Look::Early { before });
+    let look = Look::Early { before, whole };
+    let next = verse_read_next(app, transcript, phrase, !refs.is_empty(), look);
     let by_words = refs.is_empty();
-    let mut found = with_verse_read_out(app, transcript, Look::Early { before }, refs);
+    let mut found = with_verse_read_out(app, transcript, look, refs);
     if by_words {
         without_verses_left(app, &mut found);
     }
@@ -805,7 +812,7 @@ fn run_early_detection(
     }
     // A bare verse number may belong to a chapter named in a phrase not heard.
     if found.is_empty() && before_known {
-        found.extend(verse_of_passage(app, transcript, Look::Early { before }, phrase));
+        found.extend(verse_of_passage(app, transcript, look, phrase));
     }
     if let Some(v) = found.iter().map(|d| &d.verse_ref).find(|v| !named.contains(v)) {
         early.note_read_out(phrase, (v.book_number, v.chapter, v.verse_start));
@@ -898,6 +905,13 @@ fn run_direct_detection(
     if let Some((book, chapter, verse)) = early.take_read_out(phrase) {
         // On screen already; "the next verse" goes on from it.
         let _ = detector.note_read_out(book, chapter, verse, "", 0.88);
+    }
+    if let Ok(mut passage) = PASSAGE.lock() {
+        passage.begin(phrase, transcript, t0);
+        // A preview has shown "the next verse" already: this is the same one.
+        if let Some((book, chapter, verse)) = passage.go_on_from(phrase, transcript) {
+            detector.go_on_from(book, chapter, verse);
+        }
     }
     let mut direct_results = detector.detect_utterance(transcript, is_final);
     let settled = detector.settled().to_vec();
@@ -1232,8 +1246,10 @@ fn verse_of_passage(
         let mut passage = PASSAGE.lock().ok()?;
         match look {
             Look::Main { is_final: true } => passage.hear(index, transcript, now),
-            Look::Main { is_final: false } => passage.hear_preview(index, phrase, None, transcript, now),
-            Look::Early { before } => passage.hear_preview(index, phrase, Some(before), transcript, now),
+            Look::Main { is_final: false } => passage.hear_preview(index, phrase, None, transcript, false, now),
+            Look::Early { before, whole } => {
+                passage.hear_preview(index, phrase, Some(before), transcript, whole, now)
+            }
         }
     }?;
     log::info!(
@@ -1263,7 +1279,8 @@ fn verse_of_passage(
 enum Look<'a> {
     Main { is_final: bool },
     /// A preview running ahead; `before` previews the phrase before it.
-    Early { before: &'a str },
+    /// `whole`: the phrase is over and this is all of it.
+    Early { before: &'a str, whole: bool },
 }
 
 /// Adds the Malayalam verse being read out, if any, to the references
@@ -1284,7 +1301,7 @@ fn with_verse_read_out(
     let now = std::time::Instant::now();
     let found = ML_QUOTES.lock().ok().and_then(|mut q| match look {
         Look::Main { is_final } => q.hear(index, transcript, is_final, now),
-        Look::Early { before } => q.hear_early(index, before, transcript, now),
+        Look::Early { before, .. } => q.hear_early(index, before, transcript, now),
     });
     let Some(m) = found else {
         // Already shown from its wording; a late misreading of its

@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use chorus_refparse::malayalam::{
-    bare_verse_number, bookless_reference, ends_with_unheard_book, has_malayalam, lead_in, may_mean, read_as, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, LeadIn, QuoteMatch, VerseIndex,
+    asks_for_next_verse, bare_verse_number, bookless_reference, ends_with_unheard_book, has_malayalam, lead_in, may_mean, named_book, read_as, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, turns_to_other_book, LeadIn, QuoteMatch, VerseIndex,
 };
 
 use crate::malayalam_quotes::Ref;
@@ -31,6 +31,16 @@ const REPEAT_WAIT: Duration = Duration::from_secs(60);
 const JOIN_GAP: Duration = Duration::from_secs(8);
 /// How many of the latest words are tried on their own.
 const TAILS: [usize; 3] = [12, 8, 6];
+/// "Let us come to Deuteronomy" ... "chapter 1, verse 6": how long that book
+/// is the one meant.
+const NAMED_BOOK_WAIT: Duration = Duration::from_secs(40);
+/// How long a bare verse number goes with the chapter on screen, as in
+/// `DirectDetector`.
+const ON_SCREEN: Duration = Duration::from_secs(90);
+/// The same when the sermon moves through the chapters of one book.
+const SAME_BOOK: Duration = Duration::from_secs(10 * 60);
+/// Verses remembered with the phrase that gave them.
+const MOST_SHOWN: usize = 8;
 /// Matthew to John.
 const GOSPELS: std::ops::RangeInclusive<i32> = 40..=43;
 /// How many words in a row are tried anywhere in the phrase, for a short
@@ -65,13 +75,24 @@ pub struct Passage {
     unheard_preview: Option<Instant>,
     last_final: Option<(String, Instant)>,
     found: Vec<(Ref, Instant)>,
-    /// What the last preview gave, with its phrase.
-    preview: Option<(u64, Ref)>,
+    /// What the last preview of each phrase gave. Two phrases are previewed
+    /// in turns while the accurate engine writes the older one.
+    previews: Vec<(u64, Ref)>,
+    /// The book named last, clearly and without a chapter.
+    book_named: Option<(i32, Instant)>,
+    /// The phrase being read, and the newest one seen.
+    phrase: u64,
+    newest: u64,
+    /// The latest verses shown or named, with the phrase that gave them.
+    shown: Vec<(u64, Ref)>,
+    /// The newest phrase when a verse was last picked by hand: whoever did
+    /// that may have acted on "the next verse" already.
+    picked_in: Option<u64>,
 }
 
 impl Passage {
     pub const fn new() -> Self {
-        Self { chapters: Vec::new(), planned: Vec::new(), named: None, picked: None, unheard: None, other_book: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
+        Self { chapters: Vec::new(), planned: Vec::new(), named: None, picked: None, unheard: None, other_book: None, unheard_preview: None, last_final: None, found: Vec::new(), previews: Vec::new(), book_named: None, phrase: 0, newest: 0, shown: Vec::new(), picked_in: None }
     }
 
     /// The passages the preacher is going to use, as (book, chapter), typed in
@@ -89,7 +110,58 @@ impl Passage {
     /// A verse was put on the screen by hand.
     pub fn note_picked(&mut self, verse: Ref, now: Instant) {
         self.picked = Some((verse.0, verse.1));
+        self.phrase = 0;
+        self.picked_in = Some(self.newest);
         self.note_shown(verse, now);
+    }
+
+    /// The engine was started again and counts its phrases from 1.
+    pub fn restart(&mut self) {
+        self.phrase = 0;
+        self.newest = 0;
+        self.picked_in = None;
+        self.previews.clear();
+        self.shown.iter_mut().for_each(|(phrase, _)| *phrase = 0);
+    }
+
+    /// This text of a phrase is looked at now, whatever is found in it.
+    /// Phrases are counted from 1; 0 is an engine that does not count them.
+    pub fn begin(&mut self, phrase: u64, text: &str, now: Instant) {
+        self.note_book_named(text, now);
+        self.phrase = phrase;
+        self.newest = self.newest.max(phrase);
+    }
+
+    /// The verse "the next verse" said in `phrase` goes on from: the last one
+    /// that came from an earlier phrase.
+    fn before_phrase(&self, phrase: u64) -> Option<Ref> {
+        self.shown.iter().rev().find(|(p, _)| *p == 0 || *p < phrase).map(|(_, r)| *r)
+    }
+
+    /// Where the finished text of `phrase` must go on from when a preview of it
+    /// has shown a verse already: for "the next verse" the one before, or it
+    /// would go on twice, and for a verse number the chapter the preview took.
+    pub fn go_on_from(&self, phrase: u64, text: &str) -> Option<Ref> {
+        if phrase == 0 {
+            return None;
+        }
+        if asks_for_next_verse(text) {
+            let base = self.before_phrase(phrase)?;
+            return self.shown.contains(&(phrase, (base.0, base.1, base.2 + 1))).then_some(base);
+        }
+        let verse = bare_verse_number(text)?;
+        // The verse before it: "the next verse, the 30th" says one verse twice.
+        self.shown.iter().find(|(p, r)| *p == phrase && r.2 == verse).map(|(_, r)| (r.0, r.1, (verse - 1).max(1)))
+    }
+
+    /// "The next verse", in a preview.
+    fn next_verse(&self, index: &VerseIndex, phrase: u64, text: &str) -> Option<QuoteMatch> {
+        if phrase == 0 || self.picked_in.is_some_and(|p| phrase <= p) || !asks_for_next_verse(text) || self.belongs_elsewhere(text) {
+            return None;
+        }
+        let (book, chapter, verse) = self.before_phrase(phrase).filter(|r| r.2 > 0)?;
+        let next = [(book, chapter, verse + 1), (book, chapter + 1, 1)].into_iter().find(|&r| index.contains(r))?;
+        Some(QuoteMatch { book: next.0, chapter: next.1, verse: next.2, spoken_share: 0.0, verse_share: 0.0 })
     }
 
     /// A verse of this chapter was shown or named, whatever found it (verse
@@ -100,7 +172,16 @@ impl Passage {
         self.named = None;
         self.unheard_preview = None;
         self.last_final = None;
+        if verse > 0 {
+            self.book_named = None;
+        }
         self.found.push(((book, chapter, verse), now));
+        if self.shown.last().is_none_or(|(_, r)| *r != (book, chapter, verse)) {
+            self.shown.push((self.phrase, (book, chapter, verse)));
+            if self.shown.len() > MOST_SHOWN {
+                self.shown.remove(0);
+            }
+        }
         if let Some(c) = self.chapters.iter_mut().find(|c| (c.book, c.chapter) == (book, chapter)) {
             if now.duration_since(c.last) >= SAME_MENTION {
                 c.mentions += 1;
@@ -152,7 +233,9 @@ impl Passage {
         let book = self.chapters.iter().max_by_key(|c| c.last)?.book;
         let said = mentions(book);
         let clear = self.chapters.iter().all(|c| c.book == book || mentions(c.book) * 2 <= said);
-        (clear && (!sure || said >= 2)).then_some(book)
+        // Or some of its verses, one soon after the other.
+        let read = || self.shown.iter().filter(|(_, r)| r.0 == book && r.2 > 0).count() >= 3;
+        (clear && (!sure || said >= 2 || read())).then_some(book)
     }
 
     /// "Chapter 6, verse 8" with no book, or with one that can't be made out,
@@ -174,7 +257,7 @@ impl Passage {
         let texts = [Some(text), whole];
         let fits = |book: i32| {
             named.is_none_or(|(_, books)| books.contains(&book)) && texts.iter().flatten().all(|t| match lead_in(t) {
-                Some(LeadIn::Unclear) => may_mean(t, book_name(book)),
+                Some(LeadIn::Unclear | LeadIn::Unknown) => may_mean(t, book_name(book)),
                 Some(LeadIn::Speech | LeadIn::Nothing) => !names_other_book(t, book_name(book)),
                 None => false,
             }) && (!said.gospel || GOSPELS.contains(&book))
@@ -210,7 +293,7 @@ impl Passage {
     /// The planned books that the book named in the text may be. `None` when
     /// it names none.
     fn planned_books_named(&self, text: &str) -> Option<Vec<i32>> {
-        let unclear = lead_in(text) == Some(LeadIn::Unclear);
+        let unclear = matches!(lead_in(text), Some(LeadIn::Unclear | LeadIn::Unknown));
         let numbered = names_numbered_title(text);
         if self.planned.is_empty() || !(unclear || numbered || ends_with_unheard_book(text) || names_other_book(text, "")) {
             return None;
@@ -228,25 +311,45 @@ impl Passage {
     /// (live sermon 2026-12-29: Genesis 6:8 never shown), unless the word
     /// before it may be the name of another one.
     fn of_the_book(&self, index: &VerseIndex, text: &str, joined: Option<&str>, preview: bool, now: Instant) -> Option<QuoteMatch> {
-        let named_another = |text: &str| {
-            let book = self.main_book(false).map_or("", book_name);
-            names_numbered_title(text) || names_other_book(text, book)
-        };
-        if self.other_book.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT) {
+        // "Let us come to Deuteronomy" a moment ago.
+        let named = self.book_named.filter(|(_, at)| now.duration_since(*at) < NAMED_BOOK_WAIT).map(|(book, _)| book);
+        let named_another = |text: &str, book: i32| names_numbered_title(text) || names_other_book(text, book_name(book));
+        if named.is_none() && self.other_book.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT) {
             return None;
         }
         let (text, said) = bookless_reference(text)
             .map(|b| (text, b))
             .or_else(|| joined.filter(|_| !preview).and_then(|j| bookless_reference(j).map(|b| (j, b))))?;
-        let sure = match lead_in(text)? {
+        let (chapter, verse) = (i32::from(said.chapter), i32::from(said.verse));
+        let lead = match lead_in(text)? {
+            // What the phrase before ended with, in a preview.
+            LeadIn::Nothing if preview && named.is_none() => joined.and_then(lead_in).unwrap_or(LeadIn::Nothing),
+            lead => lead,
+        };
+        let sure = match lead {
             LeadIn::Speech => false,
             // Its name may have been lost before the first word.
-            LeadIn::Nothing if !preview => true,
-            LeadIn::Nothing | LeadIn::Unclear => return None,
+            LeadIn::Nothing if !preview || named.is_some() => true,
+            // The chapter being read, or the one after it.
+            LeadIn::Unknown if named.is_some() || self.goes_on_with(chapter) => false,
+            LeadIn::Nothing | LeadIn::Unknown | LeadIn::Unclear => return None,
         };
-        let book = self.main_book(sure).filter(|_| !said.gospel && !named_another(text))?;
-        let (chapter, verse) = (i32::from(said.chapter), i32::from(said.verse));
+        let book = named.or_else(|| self.main_book(sure)).filter(|&b| !said.gospel && !named_another(text, b))?;
         index.contains((book, chapter, verse)).then_some(QuoteMatch { book, chapter, verse, spoken_share: 0.0, verse_share: 0.0 })
+    }
+
+    /// Whether `chapter` is the one of the last verse, or the one after it.
+    fn goes_on_with(&self, chapter: i32) -> bool {
+        self.shown.last().is_some_and(|(_, r)| chapter == r.1 || chapter == r.1 + 1)
+    }
+
+    /// Remembers a book named without its chapter, until another one is.
+    fn note_book_named(&mut self, text: &str, now: Instant) {
+        if let Some(book) = named_book(text) {
+            self.book_named = Some((i32::from(book), now));
+        } else if ends_with_unheard_book(text) || names_numbered_title(text) {
+            self.book_named = None;
+        }
     }
 
     /// The verse of the passage meant by a finished phrase in which no
@@ -264,10 +367,11 @@ impl Passage {
         if self.belongs_elsewhere(text) {
             self.unheard = Some(now);
         }
-        self.preview = None;
+        let phrase = self.phrase;
+        self.previews.retain(|(p, _)| *p > phrase);
         let blocked = self.unheard.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT);
         let m = self
-            .find(index, text, joined.as_deref(), blocked)
+            .find(index, text, joined.as_deref(), blocked, false, now)
             .or_else(|| self.of_the_plan(index, text, joined.as_deref(), now).filter(|m| self.is_new(m)))
             .or_else(|| self.of_the_book(index, text, joined.as_deref(), false, now).filter(|m| self.is_new(m)));
         if self.names_another_book(text) {
@@ -284,13 +388,15 @@ impl Passage {
     /// The same for a live preview, which comes seconds before the finished
     /// phrase but misreads more: two in a row must give the same verse.
     /// `before` is the preview of the phrase before, when that one is still
-    /// being written. `phrase` tells the phrases apart.
+    /// being written. `phrase` tells the phrases apart. `whole`: the phrase is
+    /// over and this is all of it, so one look will do.
     pub fn hear_preview(
         &mut self,
         index: &VerseIndex,
         phrase: u64,
         before: Option<&str>,
         text: &str,
+        whole: bool,
         now: Instant,
     ) -> Option<QuoteMatch> {
         if !has_malayalam(text) {
@@ -307,18 +413,22 @@ impl Passage {
         let blocked =
             [self.unheard, self.unheard_preview].into_iter().flatten().any(|at| now.duration_since(at) < UNHEARD_WAIT);
         let found = self
-            .find(index, text, joined.as_deref(), blocked)
+            .next_verse(index, phrase, text)
+            .filter(|m| self.is_new(m))
+            .or_else(|| self.find(index, text, joined.as_deref(), blocked, true, now))
             .or_else(|| {
                 let clear = before.is_none_or(|b| self.planned_books_named(b).is_none());
                 clear.then(|| self.of_the_plan(index, text, joined.as_deref(), now)).flatten().filter(|m| self.is_new(m))
             })
             .or_else(|| {
-                let clear = !before.is_some_and(|b| self.names_another_book(b));
-                clear.then(|| self.of_the_book(index, text, None, true, now)).flatten().filter(|m| self.is_new(m))
+                let clear = self.book_named.is_some() || !before.is_some_and(|b| self.names_another_book(b));
+                clear.then(|| self.of_the_book(index, text, joined.as_deref(), true, now)).flatten().filter(|m| self.is_new(m))
             });
         let seen = found.as_ref().map(|m| (phrase, (m.book, m.chapter, m.verse)));
-        let again = std::mem::replace(&mut self.preview, seen) == seen;
-        let m = found.filter(|_| again)?;
+        let again = seen.is_some_and(|s| self.previews.contains(&s));
+        self.previews.retain(|(p, _)| *p != phrase && p + 3 > phrase);
+        self.previews.extend(seen);
+        let m = found.filter(|_| again || whole)?;
         let last_final = self.last_final.take();
         self.note_shown((m.book, m.chapter, m.verse), now);
         self.last_final = last_final;
@@ -332,7 +442,7 @@ impl Passage {
         ends_with_unheard_book(text)
             || names_chapter(text)
             || names_numbered_title(text)
-            || names_other_book(text, main_book)
+            || turns_to_other_book(text, main_book)
     }
 
     /// Whether a book other than the sermon's is named, clearly or not.
@@ -340,8 +450,8 @@ impl Passage {
         let book = self.main_book(false).map_or("", book_name);
         ends_with_unheard_book(text)
             || names_numbered_title(text)
-            || names_other_book(text, book)
-            || lead_in(text) == Some(LeadIn::Unclear)
+            || turns_to_other_book(text, book)
+            || matches!(lead_in(text), Some(LeadIn::Unclear | LeadIn::Unknown))
     }
 
     /// Not found a moment ago.
@@ -349,12 +459,23 @@ impl Passage {
         !self.found.iter().any(|(r, _)| *r == (m.book, m.chapter, m.verse))
     }
 
-    fn find(&self, index: &VerseIndex, text: &str, joined: Option<&str>, blocked: bool) -> Option<QuoteMatch> {
+    /// The chapter shown last, for a verse number when no chapter stands out.
+    /// In a preview, a moment ago is enough: the finished text will be read
+    /// that way too. Longer when the sermon went on to it in the same book.
+    fn on_screen(&self, now: Instant, preview: bool) -> Option<(i32, i32)> {
+        let on = self.shown.last().map(|(_, r)| (r.0, r.1))?;
+        let since = now.duration_since(self.chapters.iter().find(|c| (c.book, c.chapter) == on)?.last);
+        let most = self.chapters.iter().map(|c| c.mentions).max()?;
+        let same_book = self.chapters.iter().all(|c| c.book == on.0 || c.mentions * 2 <= most);
+        (preview && since < ON_SCREEN || same_book && since < SAME_BOOK).then_some(on)
+    }
+
+    fn find(&self, index: &VerseIndex, text: &str, joined: Option<&str>, blocked: bool, preview: bool, now: Instant) -> Option<QuoteMatch> {
         let bare = || {
             if blocked {
                 return None;
             }
-            let (book, chapter) = self.main()?;
+            let (book, chapter) = self.main().or_else(|| self.on_screen(now, preview))?;
             let verse = bare_verse_number(text)?;
             index.contains((book, chapter, verse)).then_some(QuoteMatch {
                 book,
@@ -444,7 +565,7 @@ mod tests {
         let (mut p, t) = (Passage::new(), Instant::now());
         let s = Duration::from_secs(1);
         let see = |p: &mut Passage, phrase, text: &str, at| {
-            p.hear_preview(&index(), phrase, None, text, at).map(|m| (m.book, m.chapter, m.verse))
+            p.hear_preview(&index(), phrase, None, text, false, at).map(|m| (m.book, m.chapter, m.verse))
         };
         p.note_picked((19, 126, 1), t);
         let (third, fourth) = ("ആ മൂന്നാമത്തെ വാക്യം", "ആ നാലാമത്തെ വാക്യം");
@@ -486,10 +607,10 @@ mod tests {
         assert_eq!(hear(&mut p, "എട്ടാമത്തെ വാക്യം", t + MIN * 10 + Duration::from_secs(3)), Some((1, 6, 8)));
         // Previews: twice the same, and never when the chapter comes first.
         let (a, b) = (t + MIN * 12, t + MIN * 12 + Duration::from_secs(1));
-        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, a).is_none());
-        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, b).is_none());
-        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, a).is_none());
-        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, b).is_some());
+        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, false, a).is_none());
+        assert!(p.hear_preview(&index(), 1, None, BARE_6_8, false, b).is_none());
+        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, false, a).is_none());
+        assert!(p.hear_preview(&index(), 2, None, GEN_6_8, false, b).is_some());
     }
 
     #[test]
@@ -513,6 +634,67 @@ mod tests {
         // Another book has come up: which one is meant is not clear.
         p.note_shown((43, 3, 3), later(13));
         assert_eq!(hear(&mut p, "ആയിരുന്നു ആറാം അധ്യായം എട്ടാം വാക്യം", later(15)), None);
+    }
+
+    // Live sermon 2026-12-30: what the finished text gave seconds later.
+    #[test]
+    fn short_requests_show_at_the_first_whole_look() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        let s = Duration::from_secs(1);
+        let look = |p: &mut Passage, phrase: u64, text: &str, at: Instant| {
+            p.begin(phrase, text, at);
+            p.hear_preview(&index(), phrase, Some(""), text, true, at).map(|m| (m.book, m.chapter, m.verse))
+        };
+        p.begin(1, "", t);
+        p.note_shown((19, 126, 3), t);
+        assert_eq!(look(&mut p, 2, "ആൻറ്റി അടുത്ത വാക്കിയൊന്ന് വായിച്ചാട്ടെ", t + s * 9), Some((19, 126, 4)), "next verse");
+        // The finished text goes on from the verse before, not twice.
+        assert_eq!(p.go_on_from(2, "അടുത്ത വാക്യം ഒന്ന് വായിച്ചാട്ടെ"), Some((19, 126, 3)));
+        assert_eq!(p.go_on_from(3, "അടുത്ത വാക്യം ഒന്ന് വായിച്ചാട്ടെ"), None, "a new request");
+        assert_eq!(look(&mut p, 3, "അതിന്റെ അഞ്ചാമത്തെ വാക്ക് ഒന്ന് വായിച്ചാട്ടെ", t + s * 20), Some((19, 126, 5)), "verse 5");
+        assert_eq!(p.go_on_from(3, "അതിന്റെ അഞ്ചാമത്തെ വാക്യം"), Some((19, 126, 4)));
+        // Picked by hand while it was said: whoever did that heard it too.
+        p.note_picked((19, 126, 3), t + s * 30);
+        assert_eq!(look(&mut p, 3, "അടുത്ത വാക്യം", t + s * 31), None);
+        // The engine is started again and counts from 1.
+        p.restart();
+        assert_eq!(look(&mut p, 1, "അടുത്ത വാക്യം", t + MIN * 3), Some((19, 126, 4)));
+    }
+
+    #[test]
+    fn a_book_named_first_and_its_chapter_after_a_pause() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        let s = Duration::from_secs(1);
+        p.note_shown((43, 3, 3), t);
+        p.begin(4, "ഇനി ഉൽപ്പത്തി പുസ്തകത്തിലേക്ക് വരാം", t + MIN);
+        assert_eq!(hear(&mut p, "ഇനി ഉൽപ്പത്തി പുസ്തകത്തിലേക്ക് വരാം", t + MIN), None);
+        p.begin(5, "ആറാം മധ്യായ എട്ടാമത്തെ വാക്യം", t + MIN + s * 4);
+        assert_eq!(hear(&mut p, "ആറാം മധ്യായ എട്ടാമത്തെ വാക്യം", t + MIN + s * 4), Some((1, 6, 8)));
+        // Too long ago.
+        p.begin(6, "ഇനി യോഹന്നാൻ സുവിശേഷം", t + MIN * 3);
+        p.begin(7, "ആറാം അധ്യായം എട്ടാമത്തെ വാക്യം", t + MIN * 5);
+        assert_ne!(hear(&mut p, "ആറാം അധ്യായം എട്ടാമത്തെ വാക്യം", t + MIN * 5), Some((43, 6, 8)));
+    }
+
+    #[test]
+    fn a_person_with_the_name_of_a_book_leaves_the_passage() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        let s = Duration::from_secs(1);
+        p.note_shown((19, 126, 4), t);
+        assert_eq!(hear(&mut p, "നൂന്റെ മകൻ യോശുവയും കാലേബും വസ്ത്രം കീറി", t + s * 5), None);
+        assert_eq!(hear(&mut p, "മൂന്നാമത്തെ വാക്യം", t + s * 15), Some((19, 126, 3)));
+    }
+
+    // Two chapters of one book, neither far ahead: the last one is meant, for
+    // longer than after a change of book.
+    #[test]
+    fn a_verse_number_goes_with_the_later_chapter_of_the_book() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        p.note_shown((1, 5, 22), t);
+        p.note_shown((1, 6, 9), t + MIN);
+        assert_eq!(hear(&mut p, "എട്ടാമത്തെ വാക്യം", t + MIN * 4), Some((1, 6, 8)));
+        p.note_shown((19, 126, 3), t + MIN * 5);
+        assert_eq!(hear(&mut p, "നാലാമത്തെ വാക്യം", t + MIN * 8), None);
     }
 
     // Typed in before the service.
