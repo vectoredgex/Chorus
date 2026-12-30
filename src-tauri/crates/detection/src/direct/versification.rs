@@ -98,6 +98,12 @@ pub fn max_verse(book_number: i32, chapter: i32) -> Option<i32> {
     chapters.get(chapter as usize - 1).map(|&v| i32::from(v))
 }
 
+/// The last chapter of the given book, or `None` when there is no such book.
+pub fn last_chapter(book_number: i32) -> Option<i32> {
+    let chapters = MAX_VERSES.get(usize::try_from(book_number).ok()?)?;
+    i32::try_from(chapters.len()).ok().filter(|&n| n > 0)
+}
+
 /// Check that a book/chapter/verse combination exists in at least one
 /// bundled translation.
 pub fn is_valid_verse(book_number: i32, chapter: i32, verse: i32) -> bool {

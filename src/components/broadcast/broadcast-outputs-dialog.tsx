@@ -11,12 +11,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Switch } from "@/components/ui/switch"
+import { takeScreenNow } from "@/lib/auto-screen"
 import {
   disableOutput,
   enableOutput,
   reconcileOutputStatus,
 } from "@/lib/broadcast-output-control"
-import { useBroadcastStore } from "@/stores"
+import { useBroadcastStore, useSettingsStore } from "@/stores"
 import type { BroadcastOutput } from "@/types"
 import { MAIN_OUTPUT_ID, defaultNdiSettings } from "@/types"
 import { OutputCard } from "./output-card"
@@ -51,6 +53,7 @@ export function BroadcastOutputsDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const outputs = useBroadcastStore((s) => s.outputs)
+  const autoScreen = useSettingsStore((s) => s.autoScreen)
   const outputStatus = useBroadcastStore((s) => s.outputStatus)
   const themes = useBroadcastStore((s) => s.themes)
 
@@ -233,6 +236,17 @@ export function BroadcastOutputsDialog({
               </button>
             </div>
           </ScrollArea>
+
+          <label className="flex items-center gap-2 text-xs">
+            <Switch
+              checked={autoScreen}
+              onCheckedChange={(on) => {
+                useSettingsStore.getState().setAutoScreen(on)
+                if (on) takeScreenNow()
+              }}
+            />
+            Use a TV or projector by itself when it is plugged in
+          </label>
 
           <p className="text-xs text-muted-foreground">
             {onAirCount} of {outputs.length} {outputs.length === 1 ? "output" : "outputs"} on air

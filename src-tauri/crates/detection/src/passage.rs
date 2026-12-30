@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use chorus_refparse::malayalam::{
-    bare_verse_number, bookless_reference, ends_with_unheard_book, has_malayalam, lead_in, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, LeadIn, QuoteMatch, VerseIndex,
+    bare_verse_number, bookless_reference, ends_with_unheard_book, has_malayalam, lead_in, may_mean, read_as, names_chapter, names_numbered_title, names_other_book, spoken_verse_number, LeadIn, QuoteMatch, VerseIndex,
 };
 
 use crate::malayalam_quotes::Ref;
@@ -17,6 +17,8 @@ use crate::malayalam_quotes::Ref;
 const REMEMBERED: Duration = Duration::from_secs(40 * 60);
 /// Chapters remembered at a time.
 const MOST: usize = 4;
+/// Passages that can be typed in before the service.
+const MOST_PLANNED: usize = 12;
 /// Hearing the chapter again this soon is still the same mention.
 const SAME_MENTION: Duration = Duration::from_secs(20);
 /// After a chapter or a book that could not be made out, a verse number
@@ -29,6 +31,8 @@ const REPEAT_WAIT: Duration = Duration::from_secs(60);
 const JOIN_GAP: Duration = Duration::from_secs(8);
 /// How many of the latest words are tried on their own.
 const TAILS: [usize; 3] = [12, 8, 6];
+/// Matthew to John.
+const GOSPELS: std::ops::RangeInclusive<i32> = 40..=43;
 /// How many words in a row are tried anywhere in the phrase, for a short
 /// verse said in the middle of other words.
 const SHORT: [usize; 2] = [5, 4];
@@ -45,6 +49,12 @@ struct Chapter {
 #[derive(Debug, Default)]
 pub struct Passage {
     chapters: Vec<Chapter>,
+    /// The chapters typed in before the service (chapter 0: the whole book).
+    /// They are not forgotten.
+    planned: Vec<(i32, i32)>,
+    /// When a book was named last, clearly or not, and which planned ones it
+    /// may be: a chapter without a book is from one of those then.
+    named: Option<(Instant, Vec<i32>)>,
     /// The chapter picked by hand last; it counts above those heard.
     picked: Option<(i32, i32)>,
     unheard: Option<Instant>,
@@ -61,7 +71,19 @@ pub struct Passage {
 
 impl Passage {
     pub const fn new() -> Self {
-        Self { chapters: Vec::new(), picked: None, unheard: None, other_book: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
+        Self { chapters: Vec::new(), planned: Vec::new(), named: None, picked: None, unheard: None, other_book: None, unheard_preview: None, last_final: None, found: Vec::new(), preview: None }
+    }
+
+    /// The passages the preacher is going to use, as (book, chapter), typed in
+    /// before the service. Chapter 0 stands for the whole book.
+    pub fn plan(&mut self, passages: &[(i32, i32)]) {
+        self.planned.clear();
+        for &p in passages {
+            if !self.planned.contains(&p) && self.planned.len() < MOST_PLANNED {
+                self.planned.push(p);
+            }
+        }
+        self.named = None;
     }
 
     /// A verse was put on the screen by hand.
@@ -75,6 +97,7 @@ impl Passage {
     pub fn note_shown(&mut self, (book, chapter, verse): Ref, now: Instant) {
         self.unheard = None;
         self.other_book = None;
+        self.named = None;
         self.unheard_preview = None;
         self.last_final = None;
         self.found.push(((book, chapter, verse), now));
@@ -110,6 +133,10 @@ impl Passage {
         if self.picked.is_some() {
             return self.picked;
         }
+        // The only chapter planned, until another one comes up.
+        if let ([], &[(book, chapter @ 1..)]) = (self.chapters.as_slice(), self.planned.as_slice()) {
+            return Some((book, chapter));
+        }
         let top = self.chapters.iter().max_by_key(|c| c.mentions)?;
         self.chapters
             .iter()
@@ -126,6 +153,75 @@ impl Passage {
         let said = mentions(book);
         let clear = self.chapters.iter().all(|c| c.book == book || mentions(c.book) * 2 <= said);
         (clear && (!sure || said >= 2)).then_some(book)
+    }
+
+    /// "Chapter 6, verse 8" with no book, or with one that can't be made out,
+    /// is the only planned passage it fits.
+    fn of_the_plan(&self, index: &VerseIndex, text: &str, joined: Option<&str>, now: Instant) -> Option<QuoteMatch> {
+        if self.planned.is_empty() {
+            return None;
+        }
+        let named = self.named.as_ref().filter(|(at, _)| now.duration_since(*at) < UNHEARD_WAIT);
+        if let Some(m) = self.unclear_book_of_the_plan(index, text) {
+            return Some(m);
+        }
+        let (text, said) = bookless_reference(text)
+            .map(|b| (text, b))
+            .or_else(|| joined.and_then(|j| bookless_reference(j).map(|b| (j, b))))?;
+        let (chapter, verse) = (i32::from(said.chapter), i32::from(said.verse));
+        // Said before a pause, a book's name is at the end of the phrase before.
+        let whole = joined.filter(|j| bookless_reference(j).is_some_and(|b| (b.chapter, b.verse) == (said.chapter, said.verse)));
+        let texts = [Some(text), whole];
+        let fits = |book: i32| {
+            named.is_none_or(|(_, books)| books.contains(&book)) && texts.iter().flatten().all(|t| match lead_in(t) {
+                Some(LeadIn::Unclear) => may_mean(t, book_name(book)),
+                Some(LeadIn::Speech | LeadIn::Nothing) => !names_other_book(t, book_name(book)),
+                None => false,
+            }) && (!said.gospel || GOSPELS.contains(&book))
+        };
+        let mut books = self
+            .planned
+            .iter()
+            .filter(|&&(b, c)| (c == 0 || c == chapter) && index.contains((b, chapter, verse)))
+            .map(|&(b, _)| b)
+            .filter(|&b| fits(b));
+        let book = books.next()?;
+        books.all(|b| b == book).then_some(QuoteMatch { book, chapter, verse, spoken_share: 0.0, verse_share: 0.0 })
+    }
+
+    /// A reference with a book that can't be made out but sounds like a planned
+    /// one, whose chapter is planned too.
+    fn unclear_book_of_the_plan(&self, index: &VerseIndex, text: &str) -> Option<QuoteMatch> {
+        let mut found: Vec<Ref> = Vec::new();
+        for &(book, chapter) in &self.planned {
+            for read in read_as(text, book_name(book)) {
+                let refs = chorus_refparse::detect(&read);
+                let Some(r) = refs.iter().map(|d| d.reference).rfind(|r| i32::from(r.book) == book) else { continue };
+                let verse = (book, i32::from(r.chapter), r.verse_start.map_or(0, i32::from));
+                if (chapter == 0 || chapter == verse.1) && index.contains(verse) && !found.contains(&verse) {
+                    found.push(verse);
+                }
+            }
+        }
+        let [(book, chapter, verse)] = found[..] else { return None };
+        Some(QuoteMatch { book, chapter, verse, spoken_share: 0.0, verse_share: 0.0 })
+    }
+
+    /// The planned books that the book named in the text may be. `None` when
+    /// it names none.
+    fn planned_books_named(&self, text: &str) -> Option<Vec<i32>> {
+        let unclear = lead_in(text) == Some(LeadIn::Unclear);
+        let numbered = names_numbered_title(text);
+        if self.planned.is_empty() || !(unclear || numbered || ends_with_unheard_book(text) || names_other_book(text, "")) {
+            return None;
+        }
+        let may_be = |&book: &i32| {
+            let name = book_name(book);
+            !names_other_book(text, name)
+                && (!numbered || name.starts_with(|c: char| c.is_ascii_digit()))
+                && (!unclear || may_mean(text, name))
+        };
+        Some(self.planned.iter().map(|&(book, _)| book).filter(may_be).collect())
     }
 
     /// "Chapter 6, verse 8" with no book is from the book the sermon is in
@@ -172,9 +268,13 @@ impl Passage {
         let blocked = self.unheard.is_some_and(|at| now.duration_since(at) < UNHEARD_WAIT);
         let m = self
             .find(index, text, joined.as_deref(), blocked)
+            .or_else(|| self.of_the_plan(index, text, joined.as_deref(), now).filter(|m| self.is_new(m)))
             .or_else(|| self.of_the_book(index, text, joined.as_deref(), false, now).filter(|m| self.is_new(m)));
         if self.names_another_book(text) {
             self.other_book = Some(now);
+        }
+        if let Some(books) = self.planned_books_named(text) {
+            self.named = Some((now, books));
         }
         let m = m?;
         self.note_shown((m.book, m.chapter, m.verse), now);
@@ -208,6 +308,10 @@ impl Passage {
             [self.unheard, self.unheard_preview].into_iter().flatten().any(|at| now.duration_since(at) < UNHEARD_WAIT);
         let found = self
             .find(index, text, joined.as_deref(), blocked)
+            .or_else(|| {
+                let clear = before.is_none_or(|b| self.planned_books_named(b).is_none());
+                clear.then(|| self.of_the_plan(index, text, joined.as_deref(), now)).flatten().filter(|m| self.is_new(m))
+            })
             .or_else(|| {
                 let clear = !before.is_some_and(|b| self.names_another_book(b));
                 clear.then(|| self.of_the_book(index, text, None, true, now)).flatten().filter(|m| self.is_new(m))
@@ -265,8 +369,20 @@ impl Passage {
             .filter(|m| self.is_new(m))
     }
 
+    /// The chapters whose verses may be read out: those that came up, then
+    /// those planned.
+    fn known(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let heard = self.chapters.iter().map(|c| (c.book, c.chapter));
+        let new = |p: &&(i32, i32)| p.1 > 0 && !self.chapters.iter().any(|c| (c.book, c.chapter) == **p);
+        heard.chain(self.planned.iter().filter(new).copied())
+    }
+
     fn read_out(&self, index: &VerseIndex, text: &str, joined: Option<&str>, number: Option<i32>) -> Option<QuoteMatch> {
         let latest = joined.unwrap_or(text);
+        let chapters = index.may_hold(latest, self.known());
+        if chapters.is_empty() {
+            return None;
+        }
         let words: Vec<&str> = latest.split_whitespace().collect();
         let tails = TAILS.iter().filter_map(|&n| Some(words.get(words.len().checked_sub(n)?..)?.join(" ")));
         let own = text.split_whitespace().count();
@@ -280,7 +396,7 @@ impl Passage {
                 words.windows(n).skip(words.len().saturating_sub(own + n - 1)).map(|w| w.join(" "))
             }));
         looks
-            .find_map(|t| self.chapters.iter().find_map(|c| index.find_in_chapter(&t, (c.book, c.chapter), number)))
+            .find_map(|t| chapters.iter().find_map(|&c| index.find_in_chapter(&t, c, number)))
     }
 }
 
@@ -327,7 +443,7 @@ mod tests {
     fn previews_must_agree_twice() {
         let (mut p, t) = (Passage::new(), Instant::now());
         let s = Duration::from_secs(1);
-        let mut see = |p: &mut Passage, phrase, text: &str, at| {
+        let see = |p: &mut Passage, phrase, text: &str, at| {
             p.hear_preview(&index(), phrase, None, text, at).map(|m| (m.book, m.chapter, m.verse))
         };
         p.note_picked((19, 126, 1), t);
@@ -397,6 +513,65 @@ mod tests {
         // Another book has come up: which one is meant is not clear.
         p.note_shown((43, 3, 3), later(13));
         assert_eq!(hear(&mut p, "ആയിരുന്നു ആറാം അധ്യായം എട്ടാം വാക്യം", later(15)), None);
+    }
+
+    // Typed in before the service.
+    #[test]
+    fn planned_passages() {
+        let s = Duration::from_secs(1);
+        let (mut p, t) = (Passage::new(), Instant::now());
+        p.plan(&[(1, 5), (1, 6), (43, 3)]);
+        // No book said, nothing shown yet.
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാമത്തെ വാക്യം", t), Some((1, 6, 8)));
+        // Genesis, misheard.
+        assert_eq!(hear(&mut p, "ഉപ്പട്ടി പുസ്തകം അഞ്ചാം അധ്യായം ഇരുപത്തിരണ്ടാമത്തെ വാക്യം", t + MIN * 2), Some((1, 5, 22)));
+        // A name before a pause, unclear or of another book.
+        assert_eq!(hear(&mut p, "ഉപ്പട്ടി പുസ്തകം", t + MIN * 4), None);
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാം വാക്യം", t + MIN * 4 + s * 3), Some((1, 6, 8)));
+        for (m, before, said) in [
+            (6, "", "നിശയാവ് ആറാം അധ്യായം എട്ടാം വാക്യം"),
+            (8, "", "സുവിശേഷം ആറാം അധ്യായം എട്ടാം വാക്യം"),
+            (10, "", "ഒന്നാം ലേഖനം ആറാം അധ്യായം എട്ടാം വാക്യം"),
+            (12, "യെശയ്യാ പ്രവചനം", "ആറാം അധ്യായം എട്ടാം വാക്യം"),
+            (14, "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം", "ആറാം അധ്യായം എട്ടാം വാക്യം"),
+        ] {
+            let t = t + MIN * m;
+            if !before.is_empty() {
+                assert_eq!(hear(&mut p, before, t), None);
+            }
+            assert_eq!(hear(&mut p, said, t + s * 3), None, "{before} {said}");
+        }
+        // The words of a reference without "chapter" and "verse".
+        assert_eq!(hear(&mut p, "വോഹന്നാൻ മൂന്നിന്റെ മൂന്ന്", t + MIN * 15), Some((43, 3, 3)));
+        // Not taken back by a chapter that isn't planned, and gone when cleared.
+        assert_eq!(hear(&mut p, "സുവിശേഷം മൂന്നാം അധ്യായം മൂന്നാം വാക്യം", t + MIN * 16), Some((43, 3, 3)));
+        // Named before the pause: John's first letter, not Genesis.
+        p.plan(&[(1, 6), (62, 3)]);
+        assert_eq!(hear(&mut p, "യോഹന്നാൻ എഴുതിയ ഒന്നാം ലേഖനം", t + MIN * 40), None);
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാം വാക്യം", t + MIN * 40 + s * 10), None);
+        p.plan(&[]);
+        assert_eq!(hear(&mut p, "ഉപ്പട്ടി പുസ്തകം ആറാം അധ്യായം എട്ടാം വാക്യം", t + MIN * 60), None);
+    }
+
+    #[test]
+    fn a_plan_that_fits_twice_says_nothing() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        p.plan(&[(1, 0), (43, 6)]);
+        assert_eq!(hear(&mut p, "ആറാം അധ്യായം എട്ടാം വാക്യം", t), None, "Genesis or John");
+        assert_eq!(hear(&mut p, "സുവിശേഷം ആറാം അധ്യായം എട്ടാം വാക്യം", t + MIN), Some((43, 6, 8)));
+        assert_eq!(hear(&mut p, "അഞ്ചാം അധ്യായം ഇരുപത്തിരണ്ടാം വാക്യം", t + MIN * 3), Some((1, 5, 22)));
+    }
+
+    #[test]
+    fn verses_of_a_planned_chapter_are_known() {
+        let (mut p, t) = (Passage::new(), Instant::now());
+        p.plan(&[(43, 3), (19, 126)]);
+        let said = "കണ്ണുനീരോട് വിതയ്ക്കുന്നവൻ ആർപ്പോട് കൊയ്യാൻ സാധ്യതയുണ്ട് ആണോ";
+        assert_eq!(hear(&mut p, "മൂന്നാം വാക്യം", t), None, "of two chapters");
+        assert_eq!(hear(&mut p, said, t + MIN), Some((19, 126, 5)));
+        p = Passage::new();
+        p.plan(&[(19, 126)]);
+        assert_eq!(hear(&mut p, "മൂന്നാം വാക്യം", t), Some((19, 126, 3)), "the only one");
     }
 
     #[test]

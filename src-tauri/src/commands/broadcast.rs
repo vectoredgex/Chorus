@@ -126,6 +126,43 @@ pub fn list_monitors(app: tauri::AppHandle) -> Result<Vec<MonitorInfo>, String> 
         .collect())
 }
 
+/// A screen the verses could go on.
+#[derive(Serialize, PartialEq, Eq, Debug, Clone)]
+pub struct OtherScreen {
+    /// Its place in the list `open_broadcast_window` counts in.
+    pub index: usize,
+    pub name: Option<String>,
+}
+
+/// The screens besides the main one and the one Chorus is on: a TV or
+/// projector that was plugged in. Asked every few seconds, so nothing is
+/// logged.
+#[tauri::command]
+pub fn other_screens(app: tauri::AppHandle) -> Result<Vec<OtherScreen>, String> {
+    let monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    let main = app.primary_monitor().ok().flatten().map(|m| *m.position());
+    let controls = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .map(|m| *m.position());
+    let all: Vec<_> = monitors.iter().map(|m| (m.name().cloned(), *m.position())).collect();
+    Ok(screens_for_verses(&all, main, controls))
+}
+
+fn screens_for_verses(
+    all: &[(Option<String>, tauri::PhysicalPosition<i32>)],
+    main: Option<tauri::PhysicalPosition<i32>>,
+    controls: Option<tauri::PhysicalPosition<i32>>,
+) -> Vec<OtherScreen> {
+    // Windows counts from the main screen's corner.
+    let main = main.unwrap_or_else(|| tauri::PhysicalPosition::new(0, 0));
+    all.iter()
+        .enumerate()
+        .filter(|(_, (_, at))| *at != main && Some(*at) != controls)
+        .map(|(index, (name, _))| OtherScreen { index, name: name.clone() })
+        .collect()
+}
+
 /// Ensure the broadcast window for a given output exists (creates hidden if not).
 ///
 /// Async on purpose: on Windows, building a webview window from a synchronous
@@ -436,7 +473,7 @@ pub fn push_ndi_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_monitor, window_label};
+    use super::{find_monitor, screens_for_verses, window_label};
 
     fn screens(list: &[(&str, bool)]) -> Vec<(Option<String>, bool)> {
         list.iter().map(|(n, main)| (Some((*n).to_string()), *main)).collect()
@@ -456,6 +493,21 @@ mod tests {
         assert_eq!(find(&[("DISPLAY1", true)]), None);
         // Unless the laptop's own screen is the one picked.
         assert_eq!(find_monitor(&screens(&[("DISPLAY1", true)]), Some(&"DISPLAY1".to_string())), Some(0));
+    }
+
+    #[test]
+    fn only_a_screen_without_the_controls_is_for_verses() {
+        let at = |x: i32| tauri::PhysicalPosition::new(x, 0);
+        let laptop = (Some("DISPLAY1".to_string()), at(0));
+        let tv = (Some("DISPLAY2".to_string()), at(1920));
+        let find = |all: &[_], controls| {
+            screens_for_verses(all, Some(at(0)), Some(controls)).iter().map(|s| s.index).collect::<Vec<_>>()
+        };
+        assert_eq!(find(&[laptop.clone(), tv.clone()], at(0)), [1]);
+        assert_eq!(find(&[tv.clone(), laptop.clone()], at(0)), [0]);
+        assert!(find(std::slice::from_ref(&laptop), at(0)).is_empty());
+        // Chorus itself was moved to the second screen.
+        assert!(find(&[laptop, tv], at(1920)).is_empty());
     }
 
     #[test]

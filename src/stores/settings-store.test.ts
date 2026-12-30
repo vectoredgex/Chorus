@@ -36,7 +36,7 @@ describe("settings store", () => {
     mockGet.mockImplementation(async (key: string) => {
       if (key === "gain") return 2.5
       if (key === "sttProvider") return "whisper"
-      if (key === "engineMigration") return 1
+      if (key === "engineMigration") return 2
       if (key === "deepgramApiKey") return "dg-key"
       return null
     })
@@ -53,15 +53,23 @@ describe("settings store", () => {
     expect(state.confidenceThreshold).toBe(0.8)
   })
 
-  it("moves a Whisper choice saved before Parakeet existed to Parakeet", async () => {
+  it.each([
+    ["whisper", null, "parakeet"],
+    ["deepgram", 1, "parakeet"],
+    ["malayalam", 1, "malayalam-combo"],
+    ["malayalam-it", 1, "malayalam-combo"],
+    ["malayalam-combo", 1, "malayalam-combo"],
+    ["parakeet", 1, "parakeet"],
+  ])("moves a saved %s choice to the best engine of its language", async (saved, version, engine) => {
     mockGet.mockImplementation(async (key: string) =>
-      key === "sttProvider" ? "whisper" : null
+      key === "sttProvider" ? saved : key === "engineMigration" ? version : null
     )
 
     const { hydrateSettings, useSettingsStore } = await import("./settings-store")
     await hydrateSettings()
 
-    expect(useSettingsStore.getState().sttProvider).toBe("parakeet")
+    expect(useSettingsStore.getState().sttProvider).toBe(engine)
+    expect(useSettingsStore.getState().engineMigration).toBe(2)
   })
 
   it("defaults to the offline Parakeet engine", async () => {

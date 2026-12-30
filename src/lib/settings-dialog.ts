@@ -5,7 +5,6 @@ type SettingsSection =
   | "speech"
   | "bible"
   | "display"
-  | "api-keys"
   | "remote"
   | "diagnostics"
   | "help"

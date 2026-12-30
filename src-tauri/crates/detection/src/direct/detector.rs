@@ -544,6 +544,9 @@ pub struct DirectDetector {
     ml_found_in: Option<(String, Instant)>,
     /// Malayalam: the last text named a verse that does not exist.
     ml_impossible: bool,
+    /// The verse clearly named in the last text that does not exist
+    /// ([`missing`](Self::missing)).
+    missing: Option<(i32, i32, i32)>,
     /// Malayalam: when a phrase ended by naming a book that could not be
     /// made out. The last book must not be filled in for it.
     unheard_book: Option<Instant>,
@@ -625,10 +628,17 @@ impl DirectDetector {
             ml_carry: None,
             ml_found_in: None,
             ml_impossible: false,
+            missing: None,
             unheard_book: None,
             bookless_request: None,
             bookless: None,
         }
+    }
+
+    /// (book, chapter, verse) clearly named in the last text although no Bible
+    /// has it: "John 3:50". For a note to the operator.
+    pub fn missing(&self) -> Option<(i32, i32, i32)> {
+        self.missing
     }
 
     /// A chapter and verse heard without their book (Malayalam), for the
@@ -938,6 +948,7 @@ impl DirectDetector {
 
     fn detect_inner(&mut self, text: &str, same_utterance: bool) -> Vec<Detection> {
         self.ml_impossible = false;
+        self.missing = None;
         // What an earlier partial of this utterance found. If this rewrite of
         // the utterance finds nothing ("Till next shows." -> "Tell next."),
         // that earlier result still stands.
@@ -1018,15 +1029,19 @@ impl DirectDetector {
         };
         let mut settled = Vec::new();
         let found = self.chorus.detect(text);
-        self.ml_impossible = chorus_refparse::malayalam::has_malayalam(text)
-            && found.iter().any(|d| {
-                let r = d.reference;
-                let (book, chapter) = (i32::from(r.book), i32::from(r.chapter));
-                r.verse_start.is_some_and(|v| {
-                    !is_valid_reference(book, chapter)
-                        || !versification::is_valid_verse(book, chapter, i32::from(v))
-                })
-            });
+        let only_one = found.len() == 1;
+        let impossible = |d: &chorus_refparse::Detection| {
+            let r = d.reference;
+            let (book, chapter, verse) = (i32::from(r.book), i32::from(r.chapter), i32::from(r.verse_start?));
+            (!is_valid_reference(book, chapter) || !versification::is_valid_verse(book, chapter, verse))
+                .then_some((book, chapter, verse))
+        };
+        self.ml_impossible =
+            chorus_refparse::malayalam::has_malayalam(text) && found.iter().any(|d| impossible(d).is_some());
+        self.missing = found
+            .iter()
+            .filter(|d| d.confidence == Confidence::High && d.source == chorus_refparse::Source::Explicit)
+            .find_map(impossible);
         let hits = found
             .into_iter()
             .filter(|d| d.confidence >= Confidence::Medium)
@@ -1038,7 +1053,10 @@ impl DirectDetector {
             .filter_map(|d| {
                 let is_settled = d.confidence == Confidence::High
                     && d.source != chorus_refparse::Source::Fuzzy
-                    && words_after(&d.matched) >= 2;
+                    && (words_after(&d.matched) >= 2
+                        || (only_one
+                            && d.source == chorus_refparse::Source::Explicit
+                            && chorus_refparse::malayalam::is_complete(text)));
                 let r = d.reference;
                 let verse = i32::from(r.verse_start?);
                 let book_number = i32::from(r.book);
@@ -3143,9 +3161,9 @@ mod tests {
         shown
     }
 
-    /// Indic-Transcribe previews the words written so far: a reference at
-    /// the start of a long sentence shows from a preview as soon as the
-    /// next word is written, and a half-written one shows nothing early.
+    /// Previews hold the words written so far: a reference shows from the
+    /// first one in which it is complete, and a half-written one shows
+    /// nothing early.
     #[test]
     fn malayalam_previews_show_reference_early() {
         let shown = ml_stream(&[
@@ -3158,7 +3176,14 @@ mod tests {
         ]);
         // Repeats are dropped later by the app's DetectionMerger.
         assert!(shown.iter().all(|(_, v)| v == "2 20:12"), "{shown:?}");
-        assert_eq!(shown.first().map(|s| s.0), Some(2), "{shown:?}");
+        assert_eq!(shown.first().map(|s| s.0), Some(1), "{shown:?}");
+        // 20 may be the beginning of 26: the next word tells.
+        let open = ml_stream(&[
+            (false, "റോമർ എട്ടാം അധ്യായം ഇരുപത്"),
+            (false, "റോമർ എട്ടാം അധ്യായം ഇരുപത്തിയാറാം"),
+            (false, "റോമർ എട്ടാം അധ്യായം ഇരുപത്തിയാറാം വാക്യം"),
+        ]);
+        assert!(open.iter().all(|(i, v)| *i > 0 && v == "45 8:26"), "{open:?}");
     }
 
     /// Malayalam fast + accurate: the fast engine's previews may show a
@@ -3171,7 +3196,7 @@ mod tests {
             (true, "യോഹന്നാൻ ഇരുപതിന്റെ ആറ് നമുക്ക് വായിക്കാം"),
         ]);
         assert_eq!(shown.last().map(|s| s.1.as_str()), Some("43 20:6"), "{shown:?}");
-        assert_eq!(shown.first().map(|s| s.0), Some(1), "quick guess shown early: {shown:?}");
+        assert_eq!(shown.first().map(|s| s.0), Some(0), "quick guess shown early: {shown:?}");
         // The fast engine garbles the name; the final still finds it.
         let late = ml_stream(&[
             (false, "ഫെബ്രായർ പത്തിന്റെ"),

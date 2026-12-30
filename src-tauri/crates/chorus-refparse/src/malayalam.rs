@@ -325,12 +325,15 @@ const HEARD_AS: &[(&str, &[&str])] = &[
     ("romans", &["റോമ", "റോവർ", "റോബർ"]),
     ("galatians", &["ദലാത്യർ", "ദെലാത്യർ", "ദലാതിർ", "ദെലാത്തിർ", "ദലാത്തിർ", "ഡെലാത്യർ", "ലലാത്യ"]),
     // The IndicConformer engines.
-    ("john", &["ജോഹന്നാൻ", "ജോഹന്നൻ", "ജോഹനാൻ"]),
+    ("john", &["ജോഹന്നാൻ", "ജോഹന്നൻ", "ജോഹനാൻ", "യോഹനാൻ"]),
     ("philippians", &["ഫിലിപ്പീവ്", "ഫിലിപ്പീയർ"]),
     ("hebrews", &["എവിടായാൽ", "എവിടായ"]),
-    ("jeremiah", &["ഇരങ്ങിയാവ്", "ഇരഞ്ഞാവ്", "ഇരമിയാവ്", "ഇരമിയാറ്", "ഇരഞ്ഞാർ"]),
+    ("jeremiah", &["ഇരങ്ങിയാവ്", "ഇരഞ്ഞാവ്", "ഇരമിയാവ്", "എരമിയാവ്", "എരമ്യാവ്", "ഇരമിയാറ്", "ഇരഞ്ഞാർ"]),
     ("isaiah", &["ഏഷ്യ", "ഏഷ്യാ", "ഏഷ്യാവ്"]),
     ("proverbs", &["സന്ദർശവാക്യങ്ങൾ", "സന്ദർശവാക്യങ്ങള്"]),
+    // The quick engine in the live tests.
+    ("isaiah", &["യഷായ", "ഇഷായ"]),
+    ("job", &["ഇയോവ്"]),
     // Live test 2026-12-23.
     ("isaiah", &["ഹെസ്സിയാവ്", "ഹെസിയാവ്", "എസ്സിയാവ്", "എസിയാവ്"]),
     ("hosea", &["ഹോഷയ", "ഹോഷേയ", "ഹോഷിയ", "ഹോശയ", "ഹോശിയ", "ഹോസേയ", "ഹോസയ"]),
@@ -2044,6 +2047,9 @@ pub fn rewrite(text: &str) -> (String, bool) {
         let own_chapter = matches!(merged.get(i + 1), Some(Tok::Num(_)))
             && match merged.get(i + 2) {
                 Some(Tok::Marker(m)) => *m == "chapter",
+                // "എഴുപത്തെട്ടാം സങ്കീർത്തനം പതിനാറ് ഒന്ന്" (the 78th psalm, 16,
+                // please …) is not Psalm 16:1.
+                Some(Tok::Num(n)) if n.value == 1 && !n.ordinal => false,
                 Some(Tok::Num(_)) => !matches!(merged.get(i + 3), Some(Tok::Marker(m)) if m.starts_with("verse")),
                 _ => false,
             };
@@ -2891,6 +2897,23 @@ impl VerseIndex {
         self.refs.contains(&verse)
     }
 
+    /// Which of `chapters` have a verse that [`Self::find_in_chapter`] could
+    /// find in `spoken` or in some words of it. A quick look, to leave out
+    /// the others.
+    pub fn may_hold(&self, spoken: &str, chapters: impl Iterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {
+        let a = trigrams(spoken);
+        chapters
+            .filter(|&(book, chapter)| {
+                let in_chapter = |r: &(i32, i32, i32)| (r.0, r.1) == (book, chapter);
+                let start = self.refs.iter().position(in_chapter).unwrap_or(self.refs.len());
+                (start..self.refs.len()).take_while(|&id| in_chapter(&self.refs[id])).any(|id| {
+                    let shared = self.shared_with(&a, id);
+                    shared * 2 >= PASSAGE_MIN_SPOKEN && shared * 4 >= self.sizes[id] as usize
+                })
+            })
+            .collect()
+    }
+
     /// Like [`Self::find`] for the chapter the sermon is about: fewer words
     /// do, because only its verses compete. The words must still be nearly
     /// all in the verse, and no verse elsewhere may fit clearly better.
@@ -3077,6 +3100,101 @@ pub fn lead_in(text: &str) -> Option<LeadIn> {
     Some(if speech && !like_book(w) { LeadIn::Speech } else { LeadIn::Unclear })
 }
 
+/// An English book name without its number: "1 Samuel" is (1, "samuel").
+fn which_and_name(book: &str) -> (Option<u32>, String) {
+    let book = book.to_ascii_lowercase();
+    match book.split_once(' ') {
+        Some((n, name)) if n.len() == 1 => (n.parse().ok(), name.to_string()),
+        _ => (None, book),
+    }
+}
+
+/// The text with a word that can't be made out read as `book` (its English
+/// name), when no other book sounds more like that word: "വോവേൽ രണ്ടിന്റെ
+/// ഇരുപത്തഞ്ച്" for Joel. Only words with a number soon after them are tried.
+/// The caller must check that the reference is one it expects.
+pub fn read_as(text: &str, book: &str) -> Vec<String> {
+    let (_, family) = which_and_name(book);
+    let Some(name) = BOOKS.iter().find(|(en, _)| *en == family).and_then(|(_, forms)| forms.first()) else {
+        return Vec::new();
+    };
+    let words = split(text);
+    let kinds: Vec<Vec<(String, Tok)>> = words.iter().map(|w| classify(w)).collect();
+    let number = |i: usize| {
+        words[i].contains(|c: char| c.is_ascii_digit())
+            || kinds[i].iter().any(|(w, t)| matches!(t, Tok::Num(_)) || compound_prefix(w, t).is_some())
+    };
+    let like = |w: &str, ours: bool| sound_ranking(w, |en| (en == family) == ours).map_or(100, |((unlike, ..), _)| unlike);
+    (0..words.len())
+        .rev()
+        .filter(|&i| {
+            let w = norm(&words[i]);
+            kinds[i].iter().all(|(w, t)| *t == Tok::Other && compound_prefix(w, t).is_none())
+                && w != ITS
+                && !is_everyday(&w)
+                && !FILLERS.iter().any(|f| norm(f) == w)
+                && (i + 1..words.len().min(i + 6)).any(number)
+        })
+        .filter(|&i| {
+            let ours = like(&words[i], true);
+            ours <= MAY_BE_BOOK && ours <= like(&words[i], false)
+        })
+        .map(|i| {
+            let mut read = words.clone();
+            read[i] = (*name).to_string();
+            read.join(" ")
+        })
+        .collect()
+}
+
+/// Whether the unclear words before a chapter may well be `book` (its English
+/// name), a chapter the preacher is known to use: "ഒരു പത്ത് പുസ്തകം ഏഴാം
+/// അധ്യായം" for Genesis 7. The title and the book's number must fit, and no
+/// other book may sound more like the words.
+pub fn may_mean(text: &str, book: &str) -> bool {
+    /// Words further from the chapter are more often plain talk: only one
+    /// this close (percent unlike) to another book's name counts.
+    const SURELY_BOOK: u32 = 25;
+    let (which, family) = which_and_name(book);
+    let family = family.as_str();
+    if names_other_book(text, book) {
+        return false;
+    }
+    let (words, toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    let Some(chapter) = (0..toks.len()).find(|&i| {
+        matches!(toks[i], Tok::Num(_)) && toks.get(i + 1) == Some(&Tok::Marker("chapter"))
+            || toks[i] == Tok::Marker("chapter")
+    }) else {
+        return false;
+    };
+    let mut end = chapter;
+    while end > 0 && compound_prefix(&words[end - 1], &toks[end - 1]).is_some() {
+        end -= 1;
+    }
+    let near = end.saturating_sub(4)..end;
+    let like = |w: &str, ours: bool| sound_ranking(w, |en| (en == family) == ours).map_or(100, |((unlike, ..), _)| unlike);
+    let mut unclear: Vec<&str> = Vec::new();
+    for i in near {
+        let (w, t) = (&words[i], &toks[i]);
+        if let Some(title) = Title::of(w, t) {
+            if !title.allows(family) || (family == "john" && (title == Title::Gospel) == which.is_some()) {
+                return false;
+            }
+        } else if let Tok::Num(n) = t {
+            // "ഒന്നാം ലേഖനം": the first letter, whichever.
+            if (1..=3).contains(&n.value) && which != Some(n.value) {
+                return false;
+            }
+        } else if *t == Tok::Other && *w != ITS && !is_everyday(w) && !FILLERS.iter().any(|f| norm(f) == *w) {
+            unclear.push(w);
+        }
+    }
+    unclear.iter().rev().enumerate().all(|(i, w)| {
+        let other = like(w, false);
+        other > if i == 0 { MAY_BE_BOOK } else { SURELY_BOOK } || like(w, true) <= other
+    })
+}
+
 /// The rest of a number that a pause cut in two: `before` ended in a round
 /// number ("… നാലാം അധ്യായം ഇരുപത്", chapter 4, 20) and `text` begins with
 /// what completes it ("ആറാം വാക്യം", or all of it again: "ഇരുപത്തിയാറ്").
@@ -3109,5 +3227,116 @@ pub fn finish_cut_number(before: &str, text: &str) -> Option<String> {
         Some(format!("{start} {text}"))
     } else {
         None
+    }
+}
+
+/// Whether the reference at the end of a live preview is complete, so that
+/// the words still to come cannot change it and one look at it is enough.
+/// It has one book name, its chapter and its verse, and the verse is a number
+/// that no longer number begins with: "ഇരുപത്" (20) may become "ഇരുപത്തിയാറ്",
+/// "നാല്" (4) "നാല്പത്". Measured on the first look at every reference in the
+/// live logs up to 2026-12-29.
+pub fn is_complete(text: &str) -> bool {
+    let (mut words, mut toks): (Vec<String>, Vec<Tok>) = split(text)
+        .iter()
+        .flat_map(|w| classify(w))
+        .filter(|(_, t)| !matches!(t, Tok::Word(w) if w.is_empty()))
+        .unzip();
+    join_split_numbers(&mut words, &mut toks);
+    let is_verse = |t: Option<&Tok>| matches!(t, Some(Tok::Marker(m)) if m.starts_with("verse"));
+    let title = |t: Option<&Tok>| matches!(t, Some(Tok::Word(w)) if matches!(w.as_str(), "book" | "letter" | "gospel"));
+    // One name only: "സാംസ് നയന്റീൻ സാംസ് നയന്റി …" is someone starting over.
+    let names: Vec<usize> = (0..toks.len()).filter(|&i| is_book_name(&toks[i])).collect();
+    let [book] = names.as_slice() else { return false };
+    let mut at = book + 1;
+    let mut titled = false;
+    while title(toks.get(at)) {
+        titled = true;
+        at += 1;
+    }
+    let Tok::Word(name) = &toks[*book] else { return false };
+    let small = |t: Option<&Tok>| matches!(t, Some(Tok::Num(n)) if (1..=3).contains(&n.value));
+    let numbered = book.checked_sub(1).is_some_and(|k| small(toks.get(k)));
+    if is_family(name) && !numbered {
+        // "കൊരിന്ത്യർ ഒന്നാം ലേഖനം …" has its number after it.
+        if small(toks.get(at)) && title(toks.get(at + 1)) && !titled {
+            at += 2;
+        } else if name != "john" || titled && small(toks.get(at)) {
+            return false;
+        }
+    }
+    // "എഴുപത്തെട്ടാം സങ്കീർത്തനം പതിനാറ്" (the 78th psalm, 16).
+    let psalm_first = name == "psalms"
+        && book.checked_sub(1).is_some_and(|k| matches!(&toks[k], Tok::Num(n) if n.ordinal && !n.and));
+    if psalm_first {
+        toks.swap(book - 1, *book);
+        toks.insert(book + 1, Tok::Marker("chapter"));
+        at = *book;
+    }
+    let (Some(Tok::Num(chapter)), rest) = (toks.get(at), &toks[(at + 1).min(toks.len())..]) else { return false };
+    let marked = rest.first() == Some(&Tok::Marker("chapter"));
+    if chapter.and || (!marked && !chapter.of && (chapter.ordinal || chapter.value % 10 == 0)) {
+        return false;
+    }
+    let rest = &rest[usize::from(marked)..];
+    let Some(Tok::Num(verse)) = rest.first() else { return false };
+    let closed = verse.ordinal && is_verse(rest.get(1));
+    let grows = verse.value % 10 == 0 || (!verse.ordinal && matches!(verse.value, 4 | 7));
+    // "അഞ്ചാം അധ്യായം ഒന്ന് വായിക്കാം": "ഒന്ന്" is also "please".
+    let please = marked && verse.value == 1 && !verse.ordinal;
+    let after = &rest[1..];
+    !verse.and
+        && !please
+        && (closed || !grows)
+        && after.len() <= 2
+        && after.iter().all(|t| *t == Tok::Other || is_verse(Some(t)))
+}
+
+#[cfg(test)]
+mod complete_tests {
+    use super::{is_complete, may_mean};
+
+    #[test]
+    fn previews_that_no_longer_change() {
+        for t in [
+            "യോഹന്നാൻ മൂന്നിന്റെ പതിനാറ്",
+            "റോമർ എട്ടാം അധ്യായം ഇരുപത്തിയെട്ടാം വാക്യം",
+            "ഒന്ന് കൊരിന്ത്യർ പതിമൂന്നിന്റെ അഞ്ച്",
+            "കൊരിന്ത്യർ ഒന്നാം ലേഖനം പതിമൂന്നാം അധ്യായം അഞ്ചാം വാക്യം",
+            "ഇരുപത്തിമൂന്നാം സങ്കീർത്തനം ഒന്നാം വാക്യം",
+        ] {
+            assert!(is_complete(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn previews_that_may_still_change() {
+        for t in [
+            // The three wrong first looks of the live logs up to 2026-12-29.
+            "ഒന്ന് ദിന വൃത്താന്തം ഒന്ന് ഒന്ന് ദിനവർത്താന്തം",
+            "യോഹനാന്റെ പുസ്തകം മൂന്ന് മൂന്നാം യു",
+            "സാംസ് നയൻറ്റീൻ സാംസ് നയൻറ്റ",
+            // 20 may become 26, and 4 may become 40.
+            "റോമർ എട്ടാം അധ്യായം ഇരുപത്",
+            "യോഹന്നാൻ മൂന്നിന്റെ നാല്",
+            // Which letter?
+            "കൊരിന്ത്യർ രണ്ടിന്റെ മൂന്ന്",
+            // "Please read chapter 5."
+            "റോമർ അഞ്ചാം അധ്യായം ഒന്ന്",
+            "റോമർ എട്ടാം അധ്യായം",
+            "ഇന്ന് നമ്മൾ കണ്ടത്",
+        ] {
+            assert!(!is_complete(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn an_unclear_name_of_a_planned_book() {
+        assert!(may_mean("ഒരു പത്ത് പുസ്തകം ഏഴാം അധ്യായം", "Genesis"));
+        assert!(may_mean("കൊരിന്ത്യർ പതിമൂന്നാം അധ്യായം", "1 Corinthians"));
+        assert!(!may_mean("രണ്ട് കൊരിന്ത്യർ പതിമൂന്നാം അധ്യായം", "1 Corinthians"));
+        assert!(!may_mean("നിശയാവ് ആറാം അധ്യായം", "Genesis"));
+        assert!(!may_mean("യെശയ്യാ ആറാം അധ്യായം", "Genesis"));
+        assert!(!may_mean("സുവിശേഷം ആറാം അധ്യായം", "Genesis"));
     }
 }

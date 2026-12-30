@@ -93,7 +93,7 @@ export const TUTORIAL_STEPS: Step[] = [
     target: '[data-tour="settings"]',
     title: "Settings",
     content:
-      "Configure audio input, Bible translations, display mode, remote control, and API keys.",
+      "Configure audio input, the language, Bible translations, display mode, and remote control.",
     placement: "bottom",
   },
 ]

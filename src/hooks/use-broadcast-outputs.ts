@@ -3,6 +3,7 @@ import { toast } from "sonner"
 import { listen } from "@tauri-apps/api/event"
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut"
 import { remoteActions } from "@/lib/remote-actions"
+import { checkScreens, SCREEN_CHECK_MS } from "@/lib/auto-screen"
 import { useBroadcastStore } from "@/stores"
 
 /** These work while another program, such as Zoom, has the keyboard. */
@@ -68,6 +69,13 @@ export function useBroadcastOutputs(): void {
       })
     })
     return () => void unlistenPromise.then((unlisten) => unlisten())
+  }, [])
+
+  // A TV that is plugged in is used by itself.
+  useEffect(() => {
+    void checkScreens()
+    const timer = setInterval(() => void checkScreens(), SCREEN_CHECK_MS)
+    return () => clearInterval(timer)
   }, [])
 
   // A click on the verse itself hides it: with one screen, or a mirrored one,

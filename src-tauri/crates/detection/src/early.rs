@@ -121,6 +121,8 @@ mod tests {
     use super::*;
 
     const LUKE: &str = "ലൂക്കോസ് ആറാം അധ്യായം നാല്പത്തിയാറാം വാക്യം";
+    /// 40, or the beginning of 46.
+    const OPEN: &str = "ലൂക്കോസ് ആറാം അധ്യായം നാല്പത്";
     const JOHN: &str = "യോഹന്നാൻ മൂന്നാം അധ്യായം പതിനാറാം വാക്യം";
 
     fn refs(found: &[Detection]) -> Vec<Ref> {
@@ -128,9 +130,15 @@ mod tests {
     }
 
     #[test]
-    fn full_reference_shows_after_two_looks() {
+    fn a_reference_that_may_change_shows_after_two_looks() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE, false).is_empty());
+        assert!(e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", OPEN, false).is_empty());
+        assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", OPEN, false)), [(42, 6, 40)]);
+    }
+
+    #[test]
+    fn a_complete_reference_shows_at_the_first_look() {
+        let mut e = EarlyListener::new();
         assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE, false)), [(42, 6, 46)]);
     }
 
@@ -144,8 +152,8 @@ mod tests {
     #[test]
     fn looks_at_two_phrases_do_not_confirm_each_other() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "", LUKE, false).is_empty());
-        assert!(e.hear(3, "", LUKE, false).is_empty());
+        assert!(e.hear(2, "", OPEN, false).is_empty());
+        assert!(e.hear(3, "", OPEN, false).is_empty());
     }
 
     #[test]

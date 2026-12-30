@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::events::{
-    AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED, EVENT_READ_ALONG,
+    AudioLevelPayload, EVENT_AUDIO_SOURCE_LOST, EVENT_AUDIO_SOURCE_RECOVERED, EVENT_READ_ALONG, EVENT_VERSE_MISSING,
     EVENT_STT_STOPPED,
 };
 use crate::state::AppState;
@@ -899,6 +899,7 @@ fn run_direct_detection(
     let mut direct_results = detector.detect_utterance(transcript, is_final);
     let settled = detector.settled().to_vec();
     let bookless = detector.take_bookless_request();
+    let missing = detector.missing().filter(|_| is_final);
     drop(detector); // Release immediately
     if let Some(req) = bookless {
         direct_results.extend(resolve_bookless(app, &req));
@@ -930,7 +931,36 @@ fn run_direct_detection(
         }
     }
     early.keep_newest_on_screen(phrase, &mut direct_results);
+    if let Some(verse) = missing.filter(|_| direct_results.is_empty()) {
+        tell_verse_missing(app, verse);
+    }
     emit_direct(app, direct_results, transcript, t0)
+}
+
+/// A verse was clearly named that is in no Bible, such as John 3:50.
+#[derive(Clone, serde::Serialize)]
+struct VerseMissing {
+    book_number: i32,
+    book_name: &'static str,
+    chapter: i32,
+    verse: i32,
+    /// `None` when the book has no such chapter.
+    last_verse: Option<i32>,
+    last_chapter: i32,
+}
+
+/// Lets the operator know why nothing shows. The big screen stays as it is.
+fn tell_verse_missing(app: &AppHandle, (book_number, chapter, verse): (i32, i32, i32)) {
+    use rhema_detection::direct::{books::BOOKS, versification};
+
+    let Some(book) = BOOKS.iter().find(|b| b.number == book_number) else { return };
+    let Some(last_chapter) = versification::last_chapter(book_number) else { return };
+    let last_verse = versification::max_verse(book_number, chapter);
+    log::info!("[MISSING] {} {chapter}:{verse} does not exist", book.name);
+    let _ = app.emit(
+        EVENT_VERSE_MISSING,
+        VerseMissing { book_number, book_name: book.name, chapter, verse, last_verse, last_chapter },
+    );
 }
 
 /// Sends the verses found to the screen. Returns true if one of them has
@@ -1173,6 +1203,16 @@ pub fn note_picked_verse(app: AppHandle, book_number: i32, chapter: i32, verse: 
     if let Ok(mut detector) = detector.lock() {
         let _ = detector.note_read_out(book_number, chapter, verse, "", 0.88);
     };
+}
+
+/// The passages the preacher is going to use, typed in before the service, as
+/// (book, chapter); chapter 0 is the whole book. Replaces the earlier ones.
+#[tauri::command(async)]
+pub fn set_planned_passages(passages: Vec<(i32, i32)>) {
+    log::info!("[PASSAGE] planned: {passages:?}");
+    if let Ok(mut passage) = PASSAGE.lock() {
+        passage.plan(&passages);
+    }
 }
 
 /// The verse of the sermon's passage meant by a phrase in which nothing else

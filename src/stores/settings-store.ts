@@ -14,10 +14,13 @@ interface SettingsState {
   cooldownMs: number
   onboardingComplete: boolean
   sttProvider: SttProvider
-  /** Settings format version (1 = saved after Parakeet was added). */
+  /** Settings format version (1 = saved after Parakeet was added, 2 = after
+   *  only one engine for each language was left to pick). */
   engineMigration: number
   /** Chorus: show the Malayalam verse under the English verse. */
   showMalayalam: boolean
+  /** Use a TV or projector by itself when it is plugged in. */
+  autoScreen: boolean
 
   setDeepgramApiKey: (key: string | null) => void
   setOpenaiApiKey: (key: string | null) => void
@@ -30,7 +33,10 @@ interface SettingsState {
   setOnboardingComplete: (complete: boolean) => void
   setSttProvider: (provider: SttProvider) => void
   setShowMalayalam: (show: boolean) => void
+  setAutoScreen: (auto: boolean) => void
 }
+
+const ENGINE_MIGRATION = 2
 
 export const useSettingsStore = create<SettingsState>((set) => ({
   deepgramApiKey: null,
@@ -44,8 +50,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   onboardingComplete: false,
   // Chorus: offline NVIDIA Parakeet is the default English engine.
   sttProvider: "parakeet",
-  engineMigration: 1,
+  engineMigration: ENGINE_MIGRATION,
   showMalayalam: true,
+  autoScreen: true,
 
   setDeepgramApiKey: (deepgramApiKey) => set({ deepgramApiKey }),
   setOpenaiApiKey: (openaiApiKey) => set({ openaiApiKey }),
@@ -58,6 +65,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setOnboardingComplete: (onboardingComplete) => set({ onboardingComplete }),
   setSttProvider: (sttProvider) => set({ sttProvider }),
   setShowMalayalam: (showMalayalam) => set({ showMalayalam }),
+  setAutoScreen: (autoScreen) => set({ autoScreen }),
 }))
 
 const PERSISTED_KEYS = [
@@ -73,6 +81,7 @@ const PERSISTED_KEYS = [
   "sttProvider",
   "engineMigration",
   "showMalayalam",
+  "autoScreen",
 ] as const satisfies readonly (keyof SettingsState)[]
 
 let tauriStore: Store | null = null
@@ -100,12 +109,13 @@ export function hydrateSettings(): Promise<void> {
           ;(patch as Record<string, unknown>)[key] = value
         }
       }
-      // Chorus: Whisper was the only offline engine before Parakeet. A
-      // "whisper" choice saved before Parakeet existed moves to Parakeet once
-      // (measured faster and at least as accurate). Settings saved since
-      // carry engineMigration, so choosing Whisper again is kept.
-      if (patch.engineMigration === undefined && patch.sttProvider === "whisper") {
-        patch.sttProvider = "parakeet"
+      // Chorus: one engine for each language is left to pick, the best one. A
+      // saved choice of another one moves over once.
+      if ((patch.engineMigration ?? 0) < ENGINE_MIGRATION) {
+        if (patch.sttProvider) {
+          patch.sttProvider = patch.sttProvider.startsWith("malayalam") ? "malayalam-combo" : "parakeet"
+        }
+        patch.engineMigration = ENGINE_MIGRATION
       }
       if (Object.keys(patch).length > 0) {
         useSettingsStore.setState(patch)

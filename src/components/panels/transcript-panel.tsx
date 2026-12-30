@@ -19,6 +19,7 @@ import { presentVerse } from "@/hooks/use-broadcast"
 import { mark, observeLongTasks } from "@/lib/latency-marks"
 import { reportShown } from "@/lib/report-shown"
 import { pickAutoPresentTarget } from "@/lib/auto-present-target"
+import { hideVerseMissing, showVerseMissing, type VerseMissing } from "@/lib/verse-missing"
 import type { DetectionResult, ReadingAdvance } from "@/types"
 
 /** One finished sentence. Older ones are dimmer. */
@@ -90,6 +91,9 @@ export function TranscriptPanel() {
     }
   )
 
+  // A verse was named that no Bible has, such as John 3:50.
+  useTauriEvent<VerseMissing>("verse_missing", showVerseMissing)
+
   // Listen for detection results from the backend (batch replaces previous detections)
   useTauriEvent<DetectionResult[]>("verse_detections", (detections) => {
     mark(
@@ -105,6 +109,7 @@ export function TranscriptPanel() {
       useDetectionStore.getState().isDismissed(verseRef, "direct")
     )
     if (directHit && directHit.book_number > 0) {
+      hideVerseMissing()
       const detectedVerse = {
         id: 0,
         translation_id: useBibleStore.getState().activeTranslationId,
