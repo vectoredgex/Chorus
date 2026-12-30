@@ -688,10 +688,18 @@ fn join_spelled(words: Vec<String>) -> Vec<String> {
 
 fn match_book(word: &str) -> Option<&'static str> {
     // Short English names match only as written: "സാം" (Psalm).
-    for (en, forms) in ENGLISH_BOOKS.iter().chain(ENGLISH_SPELLINGS).chain(HEARD_AS) {
-        if forms.iter().any(|f| norm(f) == word) {
-            return Some(en);
+    static AS_WRITTEN: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
+    let as_written = AS_WRITTEN.get_or_init(|| {
+        let mut m = HashMap::new();
+        for (en, forms) in ENGLISH_BOOKS.iter().chain(ENGLISH_SPELLINGS).chain(HEARD_AS) {
+            for f in *forms {
+                m.entry(norm(f)).or_insert(*en);
+            }
         }
+        m
+    });
+    if let Some(en) = as_written.get(word) {
+        return Some(en);
     }
     book_table().iter().find_map(|(s, en)| {
         let rest = word.strip_prefix(s.as_str())?;
