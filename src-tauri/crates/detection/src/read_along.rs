@@ -96,6 +96,15 @@ impl ReadAlong {
         }
         let last = last.filter(|&l| l > verse.2);
         if last.is_some() {
+            if !self.on {
+                // Only what is read after the passage was named moves it on.
+                // Real sermon on Job (2026-12-30): Job 1:1 was read, then
+                // "1:1 to 5" named in the same breath, and Job 1:2 came up
+                // at once though nobody read it.
+                for p in &mut self.phrases {
+                    p.used = p.sounds.len();
+                }
+            }
             self.on = true;
             self.until = last;
         } else if self.pressed.is_some_and(|at| now.duration_since(at) < SETTLE) {

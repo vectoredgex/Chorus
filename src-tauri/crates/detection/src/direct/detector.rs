@@ -941,7 +941,11 @@ impl DirectDetector {
             // Carry on only while each piece adds something to a reference;
             // chatter in between ends it. A reference already complete but
             // for its book is not carried: its verse wording decides it.
-            self.ml_carry = if out.is_empty()
+            // A phrase that found one reference and then names the next
+            // book ("… Exodus 20:1-6, Deuteronomy" | "chapter 4 …") carries
+            // that book on.
+            let next_book = !out.is_empty() && chorus_refparse::malayalam::ends_with_book(text);
+            self.ml_carry = if (out.is_empty() || next_book)
                 && !bookless_started
                 && !self.ml_impossible
                 && !chorus_refparse::malayalam::asks_for_next_verse(text)

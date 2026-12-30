@@ -390,7 +390,32 @@ fn plain_words(text: &str) -> (Vec<String>, Vec<Tok>) {
             year = false;
         }
     }
+    range_end_alone(&words, &mut toks);
     (words, toks)
+}
+
+/// "പത്താമത്തെ വാക്യം വരെയുള്ള വാക്യങ്ങൾ" (the verses up to the tenth) with no
+/// "മുതൽ" (from) is where a passage ends, not the verse to show now. Real
+/// sermon (Job 1, 2026-12-30): "verses 1 to 5" was said, then "ഈ അഞ്ച്
+/// വരെയുള്ള വാക്യങ്ങൾ" (these verses up to 5), and verse 5 was shown while
+/// verse 1 was being read.
+fn range_end_alone(words: &[String], toks: &mut [Tok]) {
+    if toks.iter().any(|t| matches!(t, Tok::Word(w) if w == "to")) {
+        return;
+    }
+    for i in 1..toks.len() {
+        if !words[i].starts_with("വരെ") {
+            continue;
+        }
+        let mut j = i;
+        if matches!(toks[j - 1], Tok::Marker(m) if m.starts_with("verse")) {
+            j -= 1;
+        }
+        while j > 0 && (matches!(toks[j - 1], Tok::Num(_)) || compound_prefix(&words[j - 1], &toks[j - 1]).is_some()) {
+            toks[j - 1] = Tok::Other;
+            j -= 1;
+        }
+    }
 }
 
 /// [`plain_words`], with the words that mean something else after a chapter,
@@ -1038,6 +1063,15 @@ fn classify_word(word: &str) -> Vec<(String, Tok)> {
         let mut parts = classify(&format!("{head}{VIRAMA}"));
         parts.push(("എഴുതിയ".into(), Tok::Word(String::new())));
         return parts;
+    }
+    // "ഗലാത്യലേഖനം" = ഗലാത്യ ലേഖനം (the letter to the Galatians), written as
+    // one word (real sermon, 2026-12-30: Galatians 1:16 lost).
+    for end in ["ലേഖനം", "ലേഖനത്തില്", "ലേഖനത്തിലെ"] {
+        if let Some(head) = w.strip_suffix(end).filter(|h| h.chars().count() >= 3) {
+            if let Some(en) = match_book(head) {
+                return vec![(head.to_string(), Tok::Word(en.to_string())), (end.to_string(), Tok::Word("letter".into()))];
+            }
+        }
     }
     // A book name or chapter word run into its number: "റോമരെട്ടാം" =
     // റോമർ എട്ടാം, "അദ്ധ്യായമെട്ടാം" = അദ്ധ്യായം എട്ടാം.
@@ -1794,6 +1828,19 @@ pub fn asks_for_next_verse(text: &str) -> bool {
 /// "<unknown> പ്രവചനം", "<unknown> ലേഖനം", or "രാജാക്കന്മാരുടെ പുസ്തകം"
 /// without saying which. A chapter after the pause belongs to that book, not
 /// to the one before (live test 2026-12-23: Job 16:3 shown for Ezekiel).
+/// Whether the text stops on a book's name, with no number after it: the
+/// chapter comes in the next phrase. Real sermon (Thru the Bible, Genesis 1):
+/// "… പുറപ്പാട് 20-ന്റെ ആദ്യത്തെ ആറ് വാക്യങ്ങൾ ആവർത്തന" | "പുസ്തകം നാലാം
+/// അധ്യായം 15 മുതൽ 19 വരെ" was shown as Exodus 4:15, not Deuteronomy 4:15.
+pub fn ends_with_book(text: &str) -> bool {
+    let toks: Vec<Tok> = split(text).iter().flat_map(|w| classify(w)).map(|(_, t)| t).collect();
+    let last = toks
+        .iter()
+        .rev()
+        .find(|t| !matches!(t, Tok::Word(w) if matches!(w.as_str(), "" | "book" | "letter" | "gospel")));
+    last.is_some_and(is_book_name)
+}
+
 pub fn ends_with_unheard_book(text: &str) -> bool {
     const THIS: &[&str] = &["ഈ", "ആ", "അതേ", "അതെ", "ഇതേ", "ഇതെ", "ഇതിന്റെ", "അതിന്റെ"];
     let toks: Vec<(String, Tok)> = split(text).iter().flat_map(|w| classify(w)).collect();
@@ -3257,7 +3304,7 @@ pub fn bookless_reference(text: &str) -> Option<Bookless> {
         return None;
     }
     let (english, lost) = rewrite(text);
-    if let Some(b) = bookless_in(&english) {
+    if let Some(b) = bookless_in(&english).or_else(|| bookless_of(text)) {
         return Some(b);
     }
     if !lost {
@@ -3278,6 +3325,38 @@ pub fn bookless_reference(text: &str) -> Option<Bookless> {
         .map(|i| words[i].as_str())
         .collect();
     bookless_in(&rewrite(&kept.join(" ")).0)
+}
+
+/// The short way, without the book: "ഒന്നിന്റെ എട്ടിൽ" (in 1's 8, = 1:8),
+/// also stammered "ഒന്നിന്റെ ഒന്നിന്റെ എട്ടിൽ" (real sermon on Job,
+/// 2026-12-30: Job 1:8 missed). Only with "-ൽ" (in) or "വാക്യം" after the
+/// verse, so that a count in passing is no reference.
+fn bookless_of(text: &str) -> Option<Bookless> {
+    let (mut words, mut toks) = plain_words(text);
+    join_split_numbers(&mut words, &mut toks);
+    for i in 0..toks.len() {
+        let Tok::Num(c) = &toks[i] else { continue };
+        if !c.of || c.ordinal {
+            continue;
+        }
+        let mut j = i + 1;
+        // The same "-ന്റെ" number said twice.
+        while matches!(toks.get(j), Some(Tok::Num(n)) if n.of && n.value == c.value) {
+            j += 1;
+        }
+        let Some(Tok::Num(v)) = toks.get(j) else { continue };
+        let in_it = words[j].ends_with("ില്") || words[j].ends_with("ത്തില്");
+        let verse_word = matches!(toks.get(j + 1), Some(Tok::Marker(m)) if m.starts_with("verse"));
+        if v.of || !(in_it || verse_word) || !(1..=150).contains(&c.value) || !(1..=176).contains(&v.value) {
+            continue;
+        }
+        // "… <name> ഒന്നിന്റെ എട്ടിൽ": a book was heard, not bookless.
+        if i > 0 && is_book_name(&toks[i - 1]) {
+            return None;
+        }
+        return Some(Bookless { chapter: u16::try_from(c.value).ok()?, verse: u16::try_from(v.value).ok()?, gospel: false });
+    }
+    None
 }
 
 fn bookless_in(english: &str) -> Option<Bookless> {
@@ -3835,6 +3914,12 @@ pub fn lead_in(text: &str) -> Option<LeadIn> {
     };
     let w = &words[last];
     if FILLERS.iter().chain(ADDRESSED).any(|f| norm(f) == *w) || is_everyday(w) {
+        return Some(LeadIn::Speech);
+    }
+    // "പറയുന്നത്", "നോക്കുക", "കാണുന്നത്": everyday words of a sermon that
+    // only sound a little like a book's name (real sermon on Job, 2026-12-30:
+    // "സാത്താനോട് പറയുന്നത് ഒന്നിന്റെ ഒന്നിന്റെ എട്ടിൽ" was Job 1:8, missed).
+    if toks[last] == Tok::Other && is_linking(w) {
         return Some(LeadIn::Speech);
     }
     if toks[last] != Tok::Other {
