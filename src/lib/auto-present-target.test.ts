@@ -34,6 +34,18 @@ describe("pickAutoPresentTarget", () => {
     expect(target?.verse_ref).toBe("Psalm 136:1")
   })
 
+  it("on equal confidence shows the reference named last", () => {
+    const target = pickAutoPresentTarget(
+      [
+        detection({ verse_ref: "1 Corinthians 10:20", confidence: 0.95 }),
+        detection({ verse_ref: "2 Corinthians 6:16", confidence: 0.95 }),
+      ],
+      nothingDismissed
+    )
+
+    expect(target?.verse_ref).toBe("2 Corinthians 6:16")
+  })
+
   it("ignores semantic detections", () => {
     const target = pickAutoPresentTarget(
       [detection({ verse_ref: "Isaiah 53:5", source: "semantic", confidence: 1.0 })],

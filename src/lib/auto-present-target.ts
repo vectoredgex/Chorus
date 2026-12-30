@@ -8,6 +8,10 @@ import type { DetectionResult } from "@/types"
  * batch order is emission order — in issue #152 a spurious match was emitted
  * ahead of the verse the preacher actually named, so the wrong one went on air.
  *
+ * On equal confidence the reference named last wins: when a preacher lists
+ * several ("1 Cor 10:20 ... 2 Cor 6:16"), the earlier ones were already shown
+ * from the live text while they were being said, so the newest is the one to show.
+ *
  * References the operator has dismissed are skipped (issue #149): a dismissed
  * detection that still auto-presents would make the dismiss cosmetic.
  */
@@ -21,7 +25,7 @@ export function pickAutoPresentTarget(
         d.source === "direct" && !d.is_chapter_only && !isDismissed(d.verse_ref)
     )
     .reduce<DetectionResult | undefined>(
-      (best, d) => (best && best.confidence >= d.confidence ? best : d),
+      (best, d) => (best && best.confidence > d.confidence ? best : d),
       undefined
     )
 }

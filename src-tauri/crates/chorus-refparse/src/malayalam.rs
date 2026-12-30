@@ -1210,6 +1210,13 @@ fn split_merged_word(w: &str, fuzzy: bool) -> Option<Vec<(String, Tok)>> {
         // A lost first vowel ("റോമട്ടാം") only after a name we know.
         if let Some(t) = exact {
             if let Some(num) = number_part(&rest, true) {
+                // "വാക്യങ്ങളൊന്ന് പറഞ്ഞോട്ടെ" (let me say a few verses): "ഒന്ന്"
+                // run into "verses" is "just", never verse 1 (real sermon,
+                // 2026-12-30: Deuteronomy 18:1 and 2 Corinthians 6:1 shown).
+                let just = t == Tok::Marker("verses") && matches!(num.1, Tok::Num(n) if n.value == 1 && !n.ordinal);
+                if just {
+                    return Some(vec![(head, t), (num.0, Tok::Other)]);
+                }
                 return Some(vec![(head, t), num]);
             }
         } else if fuzzy {
@@ -3427,10 +3434,34 @@ pub fn verse_text_size(verse: &str) -> usize {
 
 /// The sounds of a text without its spaces and most of its vowels.
 pub fn outline(text: &str) -> Vec<char> {
-    text.split(|c: char| !(is_ml(c) || c.is_alphanumeric()))
-        .filter(|w| !w.is_empty())
-        .flat_map(|w| skeleton(w))
+    let words: Vec<&str> = text.split(|c: char| !(is_ml(c) || c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    let blessing = trinity_blessing(&words);
+    words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !blessing.contains(i))
+        .flat_map(|(_, w)| skeleton(w))
         .collect()
+}
+
+/// The words of "പിതാവിന്റെയും പുത്രന്റെയും പരിശുദ്ധാത്മാവിന്റെയും നാമത്തിൽ"
+/// (in the name of the Father, the Son and the Holy Spirit), said to open
+/// and close prayers and sermons: it is no reading of Matthew 28:19 unless
+/// "സ്നാനം" (baptizing) follows. Real sermons (2026-12-30): Matthew 28:19
+/// shown at the opening and the closing prayer of a Bible study.
+fn trinity_blessing(words: &[&str]) -> Vec<usize> {
+    let stem = |i: usize, s: &str| words.get(i).is_some_and(|w| norm(w).starts_with(s));
+    let mut out = Vec::new();
+    for i in 0..words.len() {
+        if stem(i, "പിതാവി") && stem(i + 1, "പുത്ര") && stem(i + 2, "പരിശുദ്ധാത്മാവി") {
+            let name = stem(i + 3, "നാമ");
+            let end = i + 3 + usize::from(name);
+            if !stem(end, "സ്നാന") {
+                out.extend(i..end);
+            }
+        }
+    }
+    out
 }
 
 fn trigrams(text: &str) -> HashMap<[char; 3], usize> {
