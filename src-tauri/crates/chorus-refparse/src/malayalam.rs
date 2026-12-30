@@ -749,6 +749,12 @@ fn plain_titles(words: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     for w in words {
         if is_title(&w) {
+            // "തെസ്സലോനിക്യർക്കെഴുതിയ ഒന്നാം ലേഖനം" heard as "തെസലോനിക്കർ കഴിഞ്ഞ
+            // ഒന്നാം ലേഖനം" (real sermon 2026-12-30: 1 Thessalonians 5:23 missed).
+            let n = out.len();
+            if n >= 3 && book_number(&out[n - 1]) && norm(&out[n - 2]) == norm("കഴിഞ്ഞ") {
+                out.remove(n - 2);
+            }
             if out.len() >= 2 && matches!(norm(&out[out.len() - 1]).as_str(), "എന്ന" | "എന്നു" | "എന്ന്" | "എന്നുള്ള") {
                 out.pop();
             } else if out.len() >= 2
