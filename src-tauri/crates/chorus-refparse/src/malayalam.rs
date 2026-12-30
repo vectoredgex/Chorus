@@ -391,7 +391,21 @@ fn plain_words(text: &str) -> (Vec<String>, Vec<Tok>) {
         }
     }
     range_end_alone(&words, &mut toks);
+    verses_just(&mut toks);
     (words, toks)
+}
+
+/// "ഈ വാക്യങ്ങൾ ഒന്ന് എഴുതി വെച്ചാൽ മതി" (just write these verses down): a bare
+/// "ഒന്ന്" after "verses" and before an ordinary word is "just", not verse 1.
+/// "വാക്യങ്ങൾ ഒന്ന് മുതൽ ആറ് വരെ" (verses 1 to 6) still counts. Real sermon
+/// (2026-12-30): Deuteronomy 28:1 shown after 28:2 had been named.
+fn verses_just(toks: &mut [Tok]) {
+    for i in 1..toks.len().saturating_sub(1) {
+        let one = matches!(&toks[i], Tok::Num(n) if n.value == 1 && !n.ordinal);
+        if one && toks[i - 1] == Tok::Marker("verses") && toks[i + 1] == Tok::Other {
+            toks[i] = Tok::Other;
+        }
+    }
 }
 
 /// "പത്താമത്തെ വാക്യം വരെയുള്ള വാക്യങ്ങൾ" (the verses up to the tenth) with no
@@ -574,10 +588,14 @@ fn english_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
             .collect();
         crate::numbers::parse(&run, 0)
     };
-    // "ട്വന്റി വസ് ഫോർട്ടീൻ" (twenty verse fourteen).
-    const VERSE: &[&str] = &["വസ്", "ബസ്", "വേസ്", "വെസ്", "വേസ്റ്റ്", "വേഷ്"];
+    // "ട്വന്റി വസ് ഫോർട്ടീൻ" (twenty verse fourteen). "Verses" is also heard
+    // as "words": "ജെറമിയ ചാപ്റ്റർ സെവൻറ്റീൻ വേർഡ്സ് സെവൻ ആൻഡ് എയ്റ്റ്" (real
+    // sermon 2026-12-30, Jeremiah 17:7-8 missed).
+    const VERSE: &[&str] = &[
+        "വസ്", "ബസ്", "വേസ്", "വെസ്", "വേസ്റ്റ്", "വേഷ്", "വേർഡ്സ്", "വേഡ്സ്", "വെർഡ്സ്", "വേർഡ്", "വേഡ്",
+    ];
     for i in 1..toks.len() {
-        if toks[i] != Tok::Other || !VERSE.contains(&words[i].as_str()) || number(toks, i + 1).is_none() {
+        if toks[i] != Tok::Other || !VERSE.iter().any(|v| norm(v) == words[i]) || number(toks, i + 1).is_none() {
             continue;
         }
         let start = (i.saturating_sub(3)..i).find(|&k| number(toks, k).is_some_and(|n| k + n.len == i && !n.ordinal));
