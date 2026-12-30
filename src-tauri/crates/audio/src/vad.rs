@@ -81,6 +81,11 @@ impl Vad {
         self.state
     }
 
+    /// Frames of silence so far while a phrase is still open.
+    pub const fn silent_frames(&self) -> usize {
+        self.silence_count
+    }
+
     /// Process an audio frame and return frames to forward (may be empty).
     ///
     /// During Silence: frames are buffered but not forwarded.

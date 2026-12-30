@@ -86,6 +86,34 @@ const MAX_VERSES: [&[u16]; 67] = [
     &[20, 29, 22, 11, 14, 17, 17, 13, 21, 11, 19, 18, 18, 20, 8, 21, 18, 24, 21, 15, 27, 21], // 66 Revelation
 ];
 
+/// Chapters that end sooner in the usual numbering (KJV, NIV) than in some
+/// other translation: (book, chapter, last verse).
+const USUAL_END: &[(i32, i32, i32)] = &[
+    (1, 32, 32), (2, 7, 25), (2, 21, 36), (3, 5, 19), (4, 17, 13), (4, 25, 18), (4, 30, 16), (5, 13, 18), (5, 23, 25),
+    (5, 28, 68), (9, 21, 15), (9, 24, 22), (10, 19, 43), (11, 5, 18), (11, 22, 53), (12, 12, 21), (12, 15, 38),
+    (13, 5, 26), (13, 12, 40), (14, 1, 17), (14, 13, 22), (16, 3, 32), (16, 10, 39), (18, 40, 24), (19, 3, 8),
+    (19, 4, 8), (19, 5, 12), (19, 6, 10), (19, 7, 17), (19, 8, 9), (19, 9, 20), (19, 12, 8), (19, 18, 50),
+    (19, 19, 14), (19, 20, 9), (19, 21, 13), (19, 22, 31), (19, 30, 12), (19, 31, 24), (19, 34, 22), (19, 36, 12),
+    (19, 38, 22), (19, 39, 13), (19, 40, 17), (19, 41, 13), (19, 42, 11), (19, 44, 26), (19, 45, 17), (19, 46, 11),
+    (19, 47, 9), (19, 48, 14), (19, 49, 20), (19, 51, 19), (19, 52, 9), (19, 53, 6), (19, 54, 7), (19, 55, 23),
+    (19, 56, 13), (19, 57, 11), (19, 58, 11), (19, 59, 17), (19, 60, 12), (19, 61, 8), (19, 62, 12), (19, 63, 11),
+    (19, 64, 10), (19, 65, 13), (19, 67, 7), (19, 68, 35), (19, 69, 36), (19, 70, 5), (19, 75, 10), (19, 76, 12),
+    (19, 77, 20), (19, 80, 19), (19, 81, 16), (19, 83, 18), (19, 84, 12), (19, 85, 13), (19, 88, 18), (19, 89, 52),
+    (19, 92, 15), (19, 102, 28), (19, 108, 13), (19, 140, 13), (19, 142, 7), (21, 4, 16), (22, 7, 13), (23, 8, 22),
+    (24, 8, 22), (26, 21, 32), (27, 3, 30), (27, 6, 28), (28, 2, 23), (28, 12, 14), (28, 14, 9), (32, 2, 10),
+    (33, 4, 13), (34, 2, 13), (38, 2, 13), (39, 3, 18), (66, 12, 17),
+];
+
+/// The last verse of a chapter as most Bibles number it. [`max_verse`] is the
+/// highest number any of them has.
+pub fn last_verse(book_number: i32, chapter: i32) -> Option<i32> {
+    USUAL_END
+        .iter()
+        .find(|(b, c, _)| (*b, *c) == (book_number, chapter))
+        .map(|(_, _, v)| *v)
+        .or_else(|| max_verse(book_number, chapter))
+}
+
 /// The last verse number of the given chapter, or `None` when the book or
 /// chapter is out of range.
 pub fn max_verse(book_number: i32, chapter: i32) -> Option<i32> {
@@ -116,6 +144,14 @@ pub fn is_valid_verse(book_number: i32, chapter: i32, verse: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chapter_ends_where_most_bibles_end_it() {
+        assert_eq!(last_verse(39, 3), Some(18), "24 only where chapter 4 is counted as part of it");
+        assert_eq!(last_verse(43, 3), Some(36));
+        assert_eq!(last_verse(43, 22), None);
+        assert!(USUAL_END.iter().all(|&(b, c, v)| max_verse(b, c).is_some_and(|m| v < m)));
+    }
 
     #[test]
     fn test_revelation_20_ends_at_verse_15() {

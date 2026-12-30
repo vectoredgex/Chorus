@@ -308,6 +308,18 @@ struct Tail {
     next: usize,
 }
 
+/// "psalm one thirty seven", "psalm one oh three": 137 and 103. Psalm 1 has
+/// six verses, so no such number is a verse of it.
+fn psalm_over_100(t: &[String], k: usize) -> Option<numbers::Num> {
+    if !matches!(tok(t, k), "one" | "1") {
+        return None;
+    }
+    let zero = matches!(tok(t, k + 1), "oh" | "o" | "zero" | "0");
+    let n = num(t, k + 1 + usize::from(zero)).filter(|n| !n.ordinal)?;
+    let fits = if zero { (1..=9).contains(&n.value) } else { (10..=50).contains(&n.value) };
+    fits.then_some(numbers::Num { value: 100 + n.value, len: 1 + usize::from(zero) + n.len, ordinal: false })
+}
+
 /// Parse what follows a book name.
 fn parse_tail(t: &[String], start: usize, book: &Book) -> Option<Tail> {
     let mut k = start;
@@ -355,6 +367,8 @@ fn parse_tail(t: &[String], start: usize, book: &Book) -> Option<Tail> {
     }
     let c = if tok(t, k) == "for" && num(t, k + 1).is_some() && book.chapters >= 4 {
         numbers::Num { value: 4, len: 1, ordinal: false }
+    } else if let Some(c) = (book.chapters == 150).then(|| psalm_over_100(t, k)).flatten() {
+        c
     } else {
         num(t, k)?
     };

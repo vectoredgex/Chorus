@@ -24,12 +24,25 @@ fn malayalam_phrases() {
 /// written in one word or in several.
 #[test]
 fn malayalam_every_book_every_way() {
-    let failures: Vec<String> = include_str!("cases_ml_ways.txt")
+    every_line(include_str!("cases_ml_ways.txt"));
+}
+
+/// English words and numbers, digits, and everyday ways of saying it: "chapter
+/// 4, sorry, chapter 3", "open Genesis … chapter 43", "the first verse".
+#[test]
+fn malayalam_mixed_and_everyday_wordings() {
+    every_line(include_str!("cases_ml_mixed.txt"));
+}
+
+fn every_line(data: &str) {
+    let failures: Vec<String> = data
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|line| {
             let (input, expected) = line.split_once(" => ").expect("missing =>");
-            let found = Detector::new().detect(input);
+            let mut found = Detector::new().detect(input);
+            // "the fourth verse, the fourth verse"
+            found.dedup_by(|a, b| a.reference == b.reference);
             let ok = matches!(found.as_slice(), [d] if d.confidence >= Confidence::Medium && {
                 let said = d.reference.to_string();
                 said == expected || said.strip_prefix(expected).is_some_and(|end| end.starts_with('-'))

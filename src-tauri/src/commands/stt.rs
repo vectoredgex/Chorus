@@ -616,7 +616,7 @@ pub async fn start_transcription(
                 let (transcript, is_final, phrase) = match heard {
                     Heard::Text { transcript, is_final, phrase } => (transcript, is_final, phrase),
                     Heard::Ahead { phrase, before, transcript, whole } => {
-                        run_early_detection(&app_clone, &mut early, phrase, &before, &transcript, whole);
+                        run_early_detection(&app_clone, &mut early, phrase, before.as_deref(), &transcript, whole);
                         return;
                     }
                 };
@@ -772,7 +772,7 @@ fn start_detection_afresh(app: &AppHandle) {
 enum Heard {
     Text { transcript: String, is_final: bool, phrase: u64 },
     /// A preview of a phrase while the one before it is still being written.
-    Ahead { phrase: u64, before: String, transcript: String, whole: bool },
+    Ahead { phrase: u64, before: Option<String>, transcript: String, whole: bool },
 }
 
 /// Looks for a verse in a preview that runs ahead of the finished text.
@@ -781,7 +781,7 @@ fn run_early_detection(
     app: &AppHandle,
     early: &mut rhema_detection::EarlyListener,
     phrase: u64,
-    before: &str,
+    before: Option<&str>,
     transcript: &str,
     whole: bool,
 ) {
@@ -791,6 +791,8 @@ fn run_early_detection(
         return;
     }
     let refs = early.hear(phrase, before, transcript, whole);
+    let before_known = before.is_some();
+    let before = before.unwrap_or_default();
     let named: Vec<_> = refs.iter().map(|r| r.verse_ref.clone()).collect();
     let next = verse_read_next(app, transcript, phrase, !refs.is_empty(), Look::Early { before });
     let by_words = refs.is_empty();
@@ -801,7 +803,8 @@ fn run_early_detection(
     if let Some(next) = next {
         found = vec![next];
     }
-    if found.is_empty() {
+    // A bare verse number may belong to a chapter named in a phrase not heard.
+    if found.is_empty() && before_known {
         found.extend(verse_of_passage(app, transcript, Look::Early { before }, phrase));
     }
     if let Some(v) = found.iter().map(|d| &d.verse_ref).find(|v| !named.contains(v)) {

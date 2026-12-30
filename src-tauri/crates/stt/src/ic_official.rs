@@ -91,6 +91,10 @@ impl IcOfficial {
                 .map_err(|e| fail(&e))?
                 .with_intra_threads(threads)
                 .map_err(|e| fail(&e))?
+                // Idle threads sleep instead of waiting busily: the accurate
+                // engine works at the same time and needs the processor.
+                .with_intra_op_spinning(false)
+                .map_err(|e| fail(&e))?
                 .commit_from_file(&path)
                 .map_err(|e| fail(&e))
         };

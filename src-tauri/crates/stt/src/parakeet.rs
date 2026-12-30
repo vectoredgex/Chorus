@@ -46,12 +46,17 @@ const PARAKEET_PARTIALS: PartialTiming = PartialTiming {
     partial_min: 16_000,
     partial_every: 16_000 * 6 / 10,
     voice_rms: 0.01,
+    at_pause: None,
 };
 
 /// Malayalam: the same, but a quieter voice still counts as speech (half
-/// the level). At 0.01 a softly spoken reference was missed live.
+/// the level). At 0.01 a softly spoken reference was missed live. And one
+/// look at every pause of 0.16 s: in the live tests up to 2026-12-29 the last
+/// words of 4 phrases in 10 were in no look at all, and came seconds later
+/// with the accurate text.
 pub(crate) const MALAYALAM_PARTIALS: PartialTiming = PartialTiming {
     voice_rms: 0.005,
+    at_pause: Some(8),
     ..PARAKEET_PARTIALS
 };
 

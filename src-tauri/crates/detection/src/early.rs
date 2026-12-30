@@ -19,6 +19,10 @@ const fn key(v: &VerseRef) -> Ref {
     (v.book_number, v.chapter, v.verse_start)
 }
 
+/// How a phrase that was not heard may have ended: a number that belongs to
+/// what follows ("first" ... "John", "twenty" ... "third psalm").
+const UNKNOWN_ENDINGS: [&str; 2] = ["ഒന്നാം", "ഇരുപത്തി"];
+
 /// Reads previews that run ahead of the finished text, and keeps an older
 /// phrase, written later, from replacing what they put on screen.
 #[derive(Debug, Default)]
@@ -38,10 +42,10 @@ impl EarlyListener {
     }
 
     /// Complete references in a preview of `phrase`. `before` is the latest
-    /// preview of the phrase before it. `whole`: the phrase is over and this
+    /// preview of the phrase before it, if there was one. `whole`: the phrase is over and this
     /// is all of it, so its numbers can no longer grow and one look will do
     /// (all logs up to 2026-12-29: 58 of 59 such looks were right).
-    pub fn hear(&mut self, phrase: u64, before: &str, text: &str, whole: bool) -> Vec<Detection> {
+    pub fn hear(&mut self, phrase: u64, before: Option<&str>, text: &str, whole: bool) -> Vec<Detection> {
         if phrase != self.phrase {
             self.phrase = phrase;
             self.confirmer = PartialConfirmer::new();
@@ -49,12 +53,22 @@ impl EarlyListener {
         let (mut found, settled) = read_alone(text);
         // "First" ... "John 3:16": a reference that reads differently
         // joined onto the phrase before waits for the accurate text.
-        if !found.is_empty() && has_reference_words(before) {
-            if let Some(start) = carry_tail(before) {
+        let mut keep_if_the_same_after = |start: &str| {
+            if !found.is_empty() {
                 let joined: Vec<Ref> =
-                    read_alone(&join_pieces(&start, text)).0.iter().map(|d| key(&d.verse_ref)).collect();
+                    read_alone(&join_pieces(start, text)).0.iter().map(|d| key(&d.verse_ref)).collect();
                 found.retain(|d| joined.contains(&key(&d.verse_ref)));
             }
+        };
+        match before {
+            Some(before) if has_reference_words(before) => {
+                if let Some(start) = carry_tail(before) {
+                    keep_if_the_same_after(&start);
+                }
+            }
+            Some(_) => {}
+            // Not known: only what no number before it could change.
+            None => UNKNOWN_ENDINGS.into_iter().for_each(keep_if_the_same_after),
         }
         self.confirmer.filter_settled(found, whole, &settled)
     }
@@ -132,35 +146,35 @@ mod tests {
     #[test]
     fn a_reference_that_may_change_shows_after_two_looks() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", OPEN, false).is_empty());
-        assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", OPEN, false)), [(42, 6, 40)]);
+        assert!(e.hear(2, Some("നമുക്ക് പ്രാർത്ഥിക്കാം"), OPEN, false).is_empty());
+        assert_eq!(refs(&e.hear(2, Some("നമുക്ക് പ്രാർത്ഥിക്കാം"), OPEN, false)), [(42, 6, 40)]);
     }
 
     #[test]
     fn a_complete_reference_shows_at_the_first_look() {
         let mut e = EarlyListener::new();
-        assert_eq!(refs(&e.hear(2, "നമുക്ക് പ്രാർത്ഥിക്കാം", LUKE, false)), [(42, 6, 46)]);
+        assert_eq!(refs(&e.hear(2, Some("നമുക്ക് പ്രാർത്ഥിക്കാം"), LUKE, false)), [(42, 6, 46)]);
     }
 
     #[test]
     fn one_look_at_a_whole_phrase_is_enough() {
         let mut e = EarlyListener::new();
-        assert_eq!(refs(&e.hear(2, "", LUKE, true)), [(42, 6, 46)]);
-        assert!(!refs(&e.hear(3, "ഒന്നാം", JOHN, true)).contains(&(43, 3, 16)), "may be 1 John");
+        assert_eq!(refs(&e.hear(2, Some(""), LUKE, true)), [(42, 6, 46)]);
+        assert!(!refs(&e.hear(3, Some("ഒന്നാം"), JOHN, true)).contains(&(43, 3, 16)), "may be 1 John");
     }
 
     #[test]
     fn looks_at_two_phrases_do_not_confirm_each_other() {
         let mut e = EarlyListener::new();
-        assert!(e.hear(2, "", OPEN, false).is_empty());
-        assert!(e.hear(3, "", OPEN, false).is_empty());
+        assert!(e.hear(2, Some(""), OPEN, false).is_empty());
+        assert!(e.hear(3, Some(""), OPEN, false).is_empty());
     }
 
     #[test]
     fn verse_without_its_book_waits() {
         let mut e = EarlyListener::new();
         for _ in 0..3 {
-            assert!(e.hear(2, LUKE, "നാല്പത്തിയേഴാം വാക്യം", false).is_empty());
+            assert!(e.hear(2, Some(LUKE), "നാല്പത്തിയേഴാം വാക്യം", false).is_empty());
         }
     }
 
@@ -168,8 +182,18 @@ mod tests {
     fn numbered_book_cut_by_a_pause_waits() {
         let mut e = EarlyListener::new();
         for _ in 0..3 {
-            assert!(!refs(&e.hear(2, "ഒന്നാം", JOHN, false)).contains(&(43, 3, 16)));
+            assert!(!refs(&e.hear(2, Some("ഒന്നാം"), JOHN, false)).contains(&(43, 3, 16)));
         }
+    }
+
+    #[test]
+    fn a_phrase_before_that_was_not_heard_only_holds_back_what_it_could_change() {
+        const PSALM: &str = "മൂന്നാം സങ്കീർത്തനം നാലാം വാക്യം";
+        let shown = |text: &str| refs(&EarlyListener::new().hear(2, None, text, true));
+        assert_eq!(shown(LUKE), [(42, 6, 46)]);
+        assert_eq!(shown(&format!("നമുക്ക് വായിക്കാം {JOHN}")), [(43, 3, 16)]);
+        assert!(!shown(JOHN).contains(&(43, 3, 16)), "may be 1 John");
+        assert!(!shown(PSALM).contains(&(19, 3, 4)), "may be Psalm 23");
     }
 
     #[test]

@@ -22,11 +22,12 @@ pub enum TranscriptEvent {
         speech_final: bool,
     },
     /// A preview of phrase number `phrase` while an earlier phrase is still
-    /// being written. `before` is the last preview of the phrase before it.
+    /// being written. `before` is the last preview of the phrase before it,
+    /// or `None` when there was none to be had.
     /// `whole`: the phrase is over, this is all of it.
     PartialAhead {
         phrase: u64,
-        before: String,
+        before: Option<String>,
         transcript: String,
         whole: bool,
     },

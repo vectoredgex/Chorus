@@ -35,13 +35,37 @@ use crate::provider::SttProvider;
 use crate::types::TranscriptEvent;
 use crate::whisper::{i16_to_f32, level_volume, run_segmenter, Job};
 
+/// What is asked of the quick engine.
+trait Quick: Send {
+    fn transcribe(&mut self, audio: &[f32]) -> String;
+}
+
+/// What is asked of the accurate engine.
+trait Accurate {
+    /// Writes the sound, calling `on_words` with the text so far.
+    fn write(&mut self, audio: &[f32], on_words: &mut dyn FnMut(&str)) -> Result<String, String>;
+    /// Writes it again expecting the name of a Bible book, for as long as
+    /// `go_on` returns true for the text so far.
+    fn write_expecting_book(&mut self, audio: &[f32], go_on: &mut dyn FnMut(&str) -> bool) -> Result<String, String>;
+}
+
+impl Accurate for crate::indic_transcribe::IndicTranscribe {
+    fn write(&mut self, audio: &[f32], on_words: &mut dyn FnMut(&str)) -> Result<String, String> {
+        self.transcribe_with(audio, on_words)
+    }
+
+    fn write_expecting_book(&mut self, audio: &[f32], go_on: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        self.transcribe_expecting_book(audio, RESCUE_BIAS, go_on)
+    }
+}
+
 /// The quick engine.
 enum Fast {
     Official(IcOfficial),
     Sherpa(sherpa_onnx::OfflineRecognizer),
 }
 
-impl Fast {
+impl Quick for Fast {
     fn transcribe(&mut self, audio: &[f32]) -> String {
         match self {
             Self::Official(m) => m.transcribe(audio).unwrap_or_else(|e| {
@@ -86,14 +110,27 @@ impl std::fmt::Debug for MalayalamComboProvider {
 /// Audio of one phrase, with the phrase's number (from 1, in spoken order).
 type Phrase = (u64, Vec<i16>);
 
-/// Sound for the quick engine: a phrase so far, or a whole one that has to
-/// wait for the accurate engine.
+/// Sound for the quick engine.
 #[derive(Debug, PartialEq, Eq)]
 struct Look {
     phrase: u64,
     audio: Vec<i16>,
-    whole: bool,
+    kind: Kind,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A phrase as far as it has been spoken.
+    SoFar,
+    /// The same at a pause: often all of it.
+    Pause,
+    /// A finished phrase.
+    Whole,
+}
+
+/// A finished phrase holds this much more silence than the look taken at the
+/// pause that ended it (0.7 s against 0.16 s, and a little to spare).
+const SILENCE_AFTER_PAUSE: usize = 16_000 * 6 / 10;
 
 /// Which phrases are finished, shared by the two engines.
 #[derive(Debug, Default)]
@@ -104,7 +141,7 @@ struct Order {
     written: u64,
     /// The quick engine's previews of phrases not yet written.
     previews: Vec<(u64, String)>,
-    /// Its text of whole phrases that wait for the accurate engine.
+    /// Its text of whole phrases not yet written.
     whole: Vec<(u64, String)>,
     /// The last preview of the newest written phrase.
     behind: Option<(u64, String)>,
@@ -112,7 +149,7 @@ struct Order {
 
 impl Order {
     /// The event for a preview of `phrase`, or `None` when it came too late
-    /// (its phrase is written) or cannot be placed safely.
+    /// (its phrase is written).
     fn preview(&mut self, phrase: u64, text: &str, duration_s: f64) -> Option<TranscriptEvent> {
         if phrase <= self.written || text.is_empty() {
             return None;
@@ -125,13 +162,12 @@ impl Order {
         if phrase == self.written + 1 {
             return Some(TranscriptEvent::Partial { transcript: text.to_string(), words: words_of(text, duration_s) });
         }
-        // Without a look at the phrase before, "First ..." could be missed
-        // ahead of "John 3:16": say nothing until it is written.
-        Some(TranscriptEvent::PartialAhead { phrase, before: before?, transcript: text.to_string(), whole: false })
+        Some(TranscriptEvent::PartialAhead { phrase, before, transcript: text.to_string(), whole: false })
     }
 
-    /// The event for the quick engine's text of a whole phrase that waits.
-    fn whole(&mut self, phrase: u64, text: &str) -> Option<TranscriptEvent> {
+    /// The event for the quick engine's text of a whole phrase. `seen`: it is
+    /// that of the look at the pause, not a second opinion.
+    fn whole(&mut self, phrase: u64, text: &str, seen: bool) -> Option<TranscriptEvent> {
         if phrase <= self.written {
             return None;
         }
@@ -142,11 +178,13 @@ impl Order {
             .rfind(|(p, _)| p + 1 == phrase)
             .or_else(|| self.behind.as_ref().filter(|(p, _)| p + 1 == phrase))
             .map(|(_, t)| t.clone());
-        self.previews.push((phrase, text.to_string()));
+        if !seen {
+            self.previews.push((phrase, text.to_string()));
+        }
         if text.is_empty() {
             return None;
         }
-        Some(TranscriptEvent::PartialAhead { phrase, before: before?, transcript: text.to_string(), whole: true })
+        Some(TranscriptEvent::PartialAhead { phrase, before, transcript: text.to_string(), whole: true })
     }
 
     /// The previews of every phrase up to `phrase` not yet written.
@@ -179,16 +217,11 @@ fn sort_jobs(
     while let Some(job) = jobs.blocking_recv() {
         // An engine that has stopped needs no more audio.
         let _ = match job {
-            Job::Partial(audio) => to_fast.send(Look { phrase, audio, whole: false }).is_ok(),
+            Job::Partial(audio) => to_fast.send(Look { phrase, audio, kind: Kind::SoFar }).is_ok(),
+            Job::Pause(audio) => to_fast.send(Look { phrase, audio, kind: Kind::Pause }).is_ok(),
             Job::Final(audio) => {
-                let waits = {
-                    let mut o = lock(order);
-                    o.spoken = phrase;
-                    o.written + 1 < phrase
-                };
-                if waits {
-                    let _ = to_fast.send(Look { phrase, audio: audio.clone(), whole: true });
-                }
+                lock(order).spoken = phrase;
+                let _ = to_fast.send(Look { phrase, audio: audio.clone(), kind: Kind::Whole });
                 phrase += 1;
                 to_accurate.send((phrase - 1, audio)).is_ok()
             }
@@ -266,29 +299,37 @@ impl Waiting {
 }
 
 /// Sound waiting for the quick engine: every whole phrase, but only the
-/// newest look at the phrase being spoken.
+/// newest looks at the phrase being spoken.
 #[derive(Debug, Default)]
 struct Looks {
     whole: VecDeque<Look>,
+    pause: Option<Look>,
     so_far: Option<Look>,
 }
 
 impl Looks {
     fn next(&mut self, rx: &std_mpsc::Receiver<Look>) -> Option<Look> {
-        if self.whole.is_empty() && self.so_far.is_none() {
+        if self.whole.is_empty() && self.pause.is_none() && self.so_far.is_none() {
             self.add(rx.recv().ok()?);
         }
         while let Ok(look) = rx.try_recv() {
             self.add(look);
         }
-        self.whole.pop_front().or_else(|| self.so_far.take())
+        // The look at a pause comes before the end of its phrase, which may
+        // then need no look of its own.
+        let first = self.whole.front().map_or(u64::MAX, |w| w.phrase);
+        self.pause
+            .take_if(|p| p.phrase <= first)
+            .or_else(|| self.whole.pop_front())
+            .or_else(|| self.pause.take())
+            .or_else(|| self.so_far.take())
     }
 
     fn add(&mut self, look: Look) {
-        if look.whole {
-            self.whole.push_back(look);
-        } else {
-            self.so_far = Some(look);
+        match look.kind {
+            Kind::Whole => self.whole.push_back(look),
+            Kind::Pause => self.pause = Some(look),
+            Kind::SoFar => self.so_far = Some(look),
         }
     }
 }
@@ -296,7 +337,7 @@ impl Looks {
 /// Writes previews of whatever is being said now.
 fn run_fast(
     rx: &std_mpsc::Receiver<Look>,
-    fast: &Mutex<Fast>,
+    fast: &Mutex<impl Quick>,
     order: &Mutex<Order>,
     events: &mpsc::Sender<TranscriptEvent>,
     cancelled: &AtomicBool,
@@ -306,37 +347,58 @@ fn run_fast(
     // half the time is left to it, so it is not slowed down much.
     let mut rest_until = Instant::now();
     let mut looks = Looks::default();
-    while let Some(Look { phrase, audio: audio_i16, whole }) = looks.next(rx) {
+    // The last look at a pause: its phrase, length and text.
+    let mut paused: Option<(u64, usize, String)> = None;
+    while let Some(Look { phrase, audio: audio_i16, kind }) = looks.next(rx) {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
         {
             let o = lock(order);
             let busy = o.written < o.spoken;
-            let skip = if whole {
-                take_turns || phrase <= o.written
-            } else {
-                phrase <= o.spoken || (busy && (take_turns || Instant::now() < rest_until))
+            let skip = match kind {
+                Kind::Whole | Kind::Pause => (busy && take_turns) || phrase <= o.written,
+                Kind::SoFar => phrase <= o.spoken || (busy && (take_turns || Instant::now() < rest_until)),
             };
             if skip {
                 continue;
             }
         }
-        let mut audio = i16_to_f32(&audio_i16);
-        level_volume(&mut audio);
         #[expect(clippy::cast_precision_loss, reason = "audio sample count fits in f64")]
         let duration_s = audio_i16.len() as f64 / 16_000.0;
         let start = Instant::now();
-        let text = lock(fast).transcribe(&audio);
+        let seen = paused.take_if(|(p, samples, _)| {
+            kind == Kind::Whole && *p == phrase && audio_i16.len() <= *samples + SILENCE_AFTER_PAUSE
+        });
+        let is_seen = seen.is_some();
+        let text = if let Some((_, _, text)) = seen {
+            text
+        } else {
+            let mut audio = i16_to_f32(&audio_i16);
+            level_volume(&mut audio);
+            lock(fast).transcribe(&audio)
+        };
         let took: Duration = start.elapsed();
-        rest_until = Instant::now() + took;
+        // A look that did not wait its turn is paid back by the next ones.
+        rest_until = rest_until.max(Instant::now()) + took;
+        if kind == Kind::Pause {
+            paused = Some((phrase, audio_i16.len(), text.clone()));
+        }
         // Sent under the lock, so it cannot slip behind its own final.
         let mut o = lock(order);
-        let event = if whole { o.whole(phrase, &text) } else { o.preview(phrase, &text, duration_s) };
+        let event = if kind == Kind::Whole {
+            o.whole(phrase, &text, is_seen)
+        } else {
+            // Over meanwhile: this text follows as that of the whole phrase.
+            let over = phrase <= o.spoken;
+            o.preview(phrase, &text, duration_s).filter(|_| !over)
+        };
         log::info!(
             "[ML-Combo] fast {duration_s:.1}s audio in {took:.1?}{}: \"{text}\"",
             match event {
-                _ if whole => " (whole)",
+                _ if kind == Kind::Whole => " (whole)",
+                Some(TranscriptEvent::PartialAhead { .. }) if kind == Kind::Pause => " (ahead, pause)",
+                _ if kind == Kind::Pause => " (pause)",
                 Some(TranscriptEvent::PartialAhead { .. }) => " (ahead)",
                 _ => "",
             }
@@ -366,7 +428,7 @@ fn rescue_book(
     text: &str,
     previews: &[String],
     audio: &[f32],
-    accurate: &mut crate::indic_transcribe::IndicTranscribe,
+    accurate: &mut impl Accurate,
     others_wait: &mut dyn FnMut() -> bool,
 ) -> Option<String> {
     use chorus_refparse::malayalam::{bookless_reference, rescued_book};
@@ -390,7 +452,7 @@ fn rescue_book(
         start.elapsed() < RESCUE_MAX && !others_wait() && bookless_reference(so_far) != Some(lost)
     };
     let again = accurate
-        .transcribe_expecting_book(audio, RESCUE_BIAS, &mut go_on)
+        .write_expecting_book(audio, &mut go_on)
         .map(|t| crate::cleanup::remove_repeats(&t))
         .ok()?;
     let found = rescued_book(&lost, &again).is_some();
@@ -405,8 +467,8 @@ fn rescue_book(
 /// Writes the final text of every finished phrase.
 fn run_accurate(
     rx: &std_mpsc::Receiver<Phrase>,
-    accurate: &mut crate::indic_transcribe::IndicTranscribe,
-    fast: &Mutex<Fast>,
+    accurate: &mut impl Accurate,
+    fast: &Mutex<impl Quick>,
     order: &Mutex<Order>,
     events: &mpsc::Sender<TranscriptEvent>,
     cancelled: &AtomicBool,
@@ -448,7 +510,7 @@ fn run_accurate(
                 let _ = events.blocking_send(TranscriptEvent::Partial { transcript: so_far, words });
             }
         };
-        let text = match accurate.transcribe_with(&audio, &mut on_words) {
+        let text = match accurate.write(&audio, &mut on_words) {
             Ok(t) => crate::cleanup::remove_repeats(&t),
             Err(e) => {
                 // The fast engine stands in rather than losing the phrase.
@@ -476,6 +538,26 @@ fn run_accurate(
         let _ = events.blocking_send(TranscriptEvent::UtteranceEnd);
         lock(order).finish(phrase);
     }
+}
+
+/// Runs both engines on `jobs` until there are no more.
+fn run_engines(
+    jobs: mpsc::Receiver<Job>,
+    fast: &Mutex<impl Quick>,
+    accurate: &mut impl Accurate,
+    events: &mpsc::Sender<TranscriptEvent>,
+    cancelled: &AtomicBool,
+    take_turns: bool,
+) {
+    let order = Mutex::new(Order::default());
+    let (fast_tx, fast_rx) = std_mpsc::channel();
+    let (accurate_tx, accurate_rx) = std_mpsc::channel();
+    std::thread::scope(|s| {
+        let order = &order;
+        s.spawn(move || sort_jobs(jobs, &fast_tx, &accurate_tx, order));
+        s.spawn(move || run_fast(&fast_rx, fast, order, events, cancelled, take_turns));
+        run_accurate(&accurate_rx, accurate, fast, order, events, cancelled);
+    });
 }
 
 #[async_trait::async_trait]
@@ -540,17 +622,8 @@ impl SttProvider for MalayalamComboProvider {
             );
 
             let take_turns = std::env::var("CHORUS_ML_TURNS").is_ok_and(|v| v == "1");
-            let order = Mutex::new(Order::default());
             let fast = Mutex::new(fast);
-            let (fast_tx, fast_rx) = std_mpsc::channel();
-            let (accurate_tx, accurate_rx) = std_mpsc::channel();
-            std::thread::scope(|s| {
-                let (order, fast, cancelled) = (&order, &fast, &*cancelled);
-                let fast_events = inf_event_tx.clone();
-                s.spawn(move || sort_jobs(inference_rx, &fast_tx, &accurate_tx, order));
-                s.spawn(move || run_fast(&fast_rx, fast, order, &fast_events, cancelled, take_turns));
-                run_accurate(&accurate_rx, &mut accurate, fast, order, &inf_event_tx, cancelled);
-            });
+            run_engines(inference_rx, &fast, &mut accurate, &inf_event_tx, &cancelled, take_turns);
             log::info!("[ML-Combo] Inference task exiting");
             keep_loaded(accurate_dir, accurate_threads, accurate);
             if let Fast::Official(m) = fast.into_inner().unwrap_or_else(PoisonError::into_inner) {
@@ -581,6 +654,7 @@ mod tests {
         match e {
             Some(TranscriptEvent::Partial { transcript, .. }) => format!("now {transcript}"),
             Some(TranscriptEvent::PartialAhead { phrase, before, transcript, whole }) => {
+                let before = before.unwrap_or_else(|| "?".into());
                 format!("{} {phrase} {before}>{transcript}", if whole { "whole" } else { "ahead" })
             }
             _ => "nothing".into(),
@@ -601,32 +675,35 @@ mod tests {
     }
 
     #[test]
-    fn no_early_preview_when_the_phrase_before_was_not_heard() {
+    fn an_early_preview_tells_when_the_phrase_before_was_not_heard() {
         let mut o = Order { spoken: 1, ..Order::default() };
-        assert_eq!(kind(o.preview(2, "b", 1.0)), "nothing");
+        assert_eq!(kind(o.preview(2, "b", 1.0)), "ahead 2 ?>b");
     }
 
     #[test]
-    fn a_whole_phrase_that_waits_is_looked_at_once() {
+    fn a_whole_phrase_is_looked_at_once() {
         let mut o = Order::default();
         o.preview(1, "a", 1.0);
         o.spoken = 2;
-        assert_eq!(kind(o.whole(2, "b")), "whole 2 a>b");
+        assert_eq!(kind(o.whole(2, "b", false)), "whole 2 a>b");
         o.finish(2);
-        assert_eq!(kind(o.whole(3, "c")), "whole 3 b>c", "the phrase before is already written");
-        assert_eq!(kind(o.whole(2, "b")), "nothing", "written meanwhile");
+        assert_eq!(kind(o.whole(3, "c", false)), "whole 3 b>c", "the phrase before is already written");
+        assert_eq!(kind(o.whole(2, "b", false)), "nothing", "written meanwhile");
     }
 
     #[test]
     fn whole_phrases_are_never_skipped() {
         let (tx, rx) = std_mpsc::channel();
-        for (phrase, whole) in [(2, false), (2, true), (3, false), (3, true), (4, false), (4, false)] {
-            tx.send(Look { phrase, audio: vec![], whole }).unwrap();
+        use Kind::{Pause, SoFar, Whole};
+        for (phrase, kind) in
+            [(2, SoFar), (2, Whole), (3, SoFar), (3, Pause), (3, Whole), (4, SoFar), (4, Pause), (4, SoFar)]
+        {
+            tx.send(Look { phrase, audio: vec![], kind }).unwrap();
         }
         drop(tx);
         let mut looks = Looks::default();
-        let seen: Vec<_> = std::iter::from_fn(|| looks.next(&rx)).map(|l| (l.phrase, l.whole)).collect();
-        assert_eq!(seen, [(2, true), (3, true), (4, false)]);
+        let seen: Vec<_> = std::iter::from_fn(|| looks.next(&rx)).map(|l| (l.phrase, l.kind)).collect();
+        assert_eq!(seen, [(2, Whole), (3, Whole), (4, Pause), (4, SoFar)]);
     }
 
     fn seconds(p: u64, s: usize) -> Phrase {
@@ -692,9 +769,194 @@ mod tests {
         let ((ft, fr), (at, ar)) = (std_mpsc::channel(), std_mpsc::channel());
         let order = Mutex::new(Order::default());
         sort_jobs(jobs, &ft, &at, &order);
-        let looks: Vec<_> = fr.try_iter().map(|l| (l.phrase, l.audio, l.whole)).collect();
-        assert_eq!(looks, [(1, vec![1], false), (2, vec![3], false), (2, vec![4], true)], "phrase 2 has to wait");
+        let looks: Vec<_> = fr.try_iter().map(|l| (l.phrase, l.audio, l.kind == Kind::Whole)).collect();
+        assert_eq!(looks, [(1, vec![1], false), (1, vec![2], true), (2, vec![3], false), (2, vec![4], true)]);
         assert_eq!(ar.try_iter().collect::<Vec<_>>(), [(1, vec![2]), (2, vec![4])]);
         assert_eq!(lock(&order).spoken, 2);
+    }
+
+    /// Samples of one made-up word: 0.4 s, sixteen stretches whose signs
+    /// spell its number.
+    const WORD: usize = 6_400;
+
+    fn sound(word: usize) -> impl Iterator<Item = i16> {
+        (0..WORD).map(move |i| if word >> (i / 400) & 1 == 1 { 8_000 } else { -8_000 })
+    }
+
+    /// The words that can be heard in `audio`; one that is cut off is not.
+    fn words_in(audio: &[f32], words: &[String]) -> Vec<String> {
+        let loud: Vec<f32> = audio.iter().copied().filter(|x| *x != 0.0).collect();
+        loud.chunks_exact(WORD)
+            .map(|w| words[(0..16).filter(|b| w[b * 400 + 200] > 0.0).map(|b| 1 << b).sum::<usize>()].clone())
+            .collect()
+    }
+
+    /// One second of the sermon in the test.
+    const SECOND: Duration = Duration::from_millis(10);
+
+    /// Engines that hear every word, `slow` times slower than the laptop
+    /// they were measured on (live test 2026-12-28).
+    struct Heard {
+        words: Vec<String>,
+        slow: f64,
+    }
+
+    impl Heard {
+        fn work(&self, seconds: f64) {
+            std::thread::sleep(SECOND.mul_f64(seconds * self.slow));
+        }
+    }
+
+    impl Quick for Heard {
+        fn transcribe(&mut self, audio: &[f32]) -> String {
+            self.work(0.22);
+            words_in(audio, &self.words).join(" ")
+        }
+    }
+
+    impl Accurate for Heard {
+        fn write(&mut self, audio: &[f32], on_words: &mut dyn FnMut(&str)) -> Result<String, String> {
+            let words = words_in(audio, &self.words);
+            #[expect(clippy::cast_precision_loss, reason = "a few seconds")]
+            let seconds = audio.len() as f64 / 16_000.0;
+            // Longer pieces cost more per second.
+            let cost = seconds * (0.3 + 0.02 * seconds);
+            self.work(cost * 0.4);
+            for n in 1..=words.len() {
+                #[expect(clippy::cast_precision_loss, reason = "a few words")]
+                self.work(cost * 0.6 / words.len() as f64);
+                on_words(&words[..n].join(" "));
+            }
+            Ok(words.join(" "))
+        }
+
+        fn write_expecting_book(&mut self, audio: &[f32], go_on: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+            let _ = go_on("");
+            self.write(audio, &mut |_| {})
+        }
+    }
+
+    /// How one sermon went.
+    struct Sermon {
+        /// All words of the finished text, in the order they arrived.
+        written: Vec<String>,
+        /// Seconds from the end of each reference to its first text.
+        shown_after: Vec<f64>,
+        /// Seconds from the end of the last phrase to its finished text.
+        caught_up_after: f64,
+    }
+
+    /// Speaks `phrases` almost without a pause to engines that are `slow`
+    /// times slower than usual, through everything between the microphone's
+    /// phrases and the finished text.
+    fn preach(phrases: &[Vec<String>], references: &[&str], slow: f64) -> Sermon {
+        let all: Vec<String> = phrases.concat();
+        let (jobs, jobs_rx) = mpsc::channel(4);
+        let (events, mut events_rx) = mpsc::channel(256);
+        let heard = || Heard { words: all.clone(), slow };
+        let (fast, mut accurate, cancelled) = (Mutex::new(heard()), heard(), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let speaker = s.spawn(move || {
+                let (mut word, mut ends, mut now) = (0, Vec::new(), Instant::now());
+                let mut wait_until = |seconds: f64| {
+                    now += SECOND.mul_f64(seconds);
+                    std::thread::sleep(now.saturating_duration_since(Instant::now()));
+                };
+                for phrase in phrases {
+                    let mut audio = Vec::new();
+                    for (n, _) in phrase.iter().enumerate() {
+                        audio.extend(sound(word));
+                        word += 1;
+                        wait_until(0.4);
+                        if n % 2 == 1 {
+                            let _ = jobs.try_send(Job::Partial(audio.clone()));
+                        }
+                    }
+                    ends.push(Instant::now());
+                    wait_until(0.16);
+                    let _ = jobs.try_send(Job::Pause(audio.clone()));
+                    wait_until(0.54);
+                    audio.resize(audio.len() + 8_320, 0);
+                    assert!(jobs.blocking_send(Job::Final(audio)).is_ok());
+                }
+                ends
+            });
+            let listener = s.spawn(move || {
+                let mut got = Vec::new();
+                while let Some(event) = events_rx.blocking_recv() {
+                    got.push((Instant::now(), event));
+                }
+                got
+            });
+            run_engines(jobs_rx, &fast, &mut accurate, &events, &cancelled, false);
+            drop(events);
+            let (ends, got) = (speaker.join().unwrap(), listener.join().unwrap());
+            let text = |e: &TranscriptEvent| match e {
+                TranscriptEvent::Partial { transcript, .. }
+                | TranscriptEvent::PartialAhead { transcript, .. }
+                | TranscriptEvent::Final { transcript, .. } => transcript.clone(),
+                _ => String::new(),
+            };
+            let after = |t: Instant, phrase: usize| {
+                t.saturating_duration_since(ends[phrase]).as_secs_f64() / SECOND.as_secs_f64()
+            };
+            let shown_after = references
+                .iter()
+                .map(|r| {
+                    let said = phrases.iter().position(|p| p.join(" ").contains(r)).unwrap();
+                    let (t, _) = got.iter().find(|(_, e)| text(e).contains(r)).unwrap_or_else(|| panic!("{r} never came"));
+                    after(*t, said)
+                })
+                .collect();
+            let mut newest = 0;
+            for (_, e) in &got {
+                if let TranscriptEvent::Phrase(p) = e {
+                    assert!(*p >= newest, "phrase {p} came after phrase {newest}");
+                    newest = *p;
+                }
+            }
+            assert_eq!(newest, phrases.len() as u64);
+            let finals = got.iter().filter(|(_, e)| matches!(e, TranscriptEvent::Final { .. }));
+            Sermon {
+                written: finals.clone().flat_map(|(_, e)| text(e).split(' ').map(str::to_string).collect::<Vec<_>>()).collect(),
+                shown_after,
+                caught_up_after: after(finals.last().unwrap().0, phrases.len() - 1),
+            }
+        })
+    }
+
+    /// The whole chain on slower and slower computers: every word is
+    /// written once and in order, and clear references don't wait for the
+    /// accurate engine to catch up.
+    #[test]
+    fn a_slow_computer_loses_nothing_and_still_shows_references() {
+        const REFERENCES: [&str; 4] = [
+            "യോഹന്നാൻ മൂന്നാം അധ്യായം പതിനാറാം വാക്യം",
+            "റോമർ എട്ടാം അധ്യായം ഇരുപത്തിയെട്ടാം വാക്യം",
+            "സങ്കീർത്തനം ഇരുപത്തിമൂന്നാം അധ്യായം ഒന്നാം വാക്യം",
+            "ഏശയ്യാ അമ്പത്തിമൂന്നാം അധ്യായം അഞ്ചാം വാക്യം",
+        ];
+        let mut said = 0;
+        let mut phrases: Vec<Vec<String>> = Vec::new();
+        for i in 0..32 {
+            // 2 to 12 words of talk, 1 to 5 s; every eighth with a reference.
+            let talk = (0..2 + i * 7 % 11).map(|_| {
+                said += 1;
+                format!("w{said}")
+            });
+            let mut phrase: Vec<String> = talk.collect();
+            if i % 8 == 6 {
+                phrase.extend(REFERENCES[i / 8].split(' ').map(str::to_string));
+            }
+            phrases.push(phrase);
+        }
+        for slow in [1.0, 2.0, 6.0] {
+            let sermon = preach(&phrases, &REFERENCES, slow);
+            println!("{slow}x: {:.1?} s, caught up after {:.1} s", sermon.shown_after, sermon.caught_up_after);
+            assert_eq!(sermon.written, phrases.concat(), "{slow} times slower");
+            if slow > 3.0 {
+                assert!(sermon.shown_after.iter().all(|s| *s < sermon.caught_up_after / 2.0));
+            }
+        }
     }
 }

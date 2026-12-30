@@ -254,10 +254,10 @@ async fn main() {
                 phrase = n;
                 continue;
             }
-            TranscriptEvent::PartialAhead { phrase: p, before, transcript } => {
+            TranscriptEvent::PartialAhead { phrase: p, before, transcript, whole } => {
                 let at = mmss(fed.load(Ordering::Relaxed));
                 println!("[{at}] ahead   {transcript:?}");
-                let results = early.hear(p, &before, &transcript);
+                let results = early.hear(p, before.as_deref(), &transcript, whole);
                 early.note_shown(p, &results);
                 for d in results {
                     let r = show(&d);

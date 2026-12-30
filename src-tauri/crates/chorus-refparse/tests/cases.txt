@@ -330,3 +330,12 @@ the next ones were better than the first ones I think => NONE
 Agai one one => Haggai 1:1 [H]
 Sakriya two one => Zechariah 2:1 [H]
 Zakria three one => Zechariah 3:1 [H]
+
+# Psalms over 100 said without "hundred".
+Turn to Psalm one thirty seven verse four => Psalms 137:4 [H]
+psalm one twenty one one => Psalms 121:1 [H]
+psalm one twenty one => Psalms 121 [M]
+Psalm one oh three verse one => Psalms 103:1 [H]
+Psalm one fifty => Psalms 150 [M]
+Psalm one three => Psalms 1:3 [H]
+Psalm one verse two => Psalms 1:2 [H]

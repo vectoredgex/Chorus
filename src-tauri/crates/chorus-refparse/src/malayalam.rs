@@ -247,6 +247,49 @@ const ENGLISH_BOOKS: &[(&str, &[&str])] = &[
     ("revelation", &["റെവലേഷൻ", "റവലേഷൻ", "റെവലേഷൻസ്", "റിവലേഷൻ", "റെവെലേഷൻ"]),
 ];
 
+/// More ways those names are written. Only as written: a word that merely
+/// sounds like one of them is not taken for it, so that a cut-off name such as
+/// "കൊലോസ്" still means one book only.
+const ENGLISH_SPELLINGS: &[(&str, &[&str])] = &[
+    ("genesis", &["ജെനെസിസ്"]),
+    ("leviticus", &["ലെവിറ്റികസ്", "ലെവിറ്റിക്കസ്സ്", "ലെവിറ്റക്കസ്"]),
+    ("numbers", &["നംബേഴ്സ്", "നമ്പേർസ്"]),
+    ("deuteronomy", &["ഡ്യൂട്ടെറോണമി", "ഡ്യൂറ്റെറോണമി", "ഡ്യൂട്ടറോനമി"]),
+    ("judges", &["ജഡ്ജെസ്", "ജഡ്ജസ്സ്"]),
+    ("ruth", &["റൂത്"]),
+    ("samuel", &["സാമ്യുവൽ", "സാമ്യുവേൽ"]),
+    ("kings", &["കിങ്ങ്സ്"]),
+    ("nehemiah", &["നെഹെമിയാ", "നെഹമിയാ", "നിഹമയ"]),
+    ("chronicles", &["ക്രോണിക്കൾസ്", "ക്രോനിക്കിൾസ്", "ക്രോണിക്കൽസ്", "ക്രോണിക്ക്ൾസ്"]),
+    ("proverbs", &["പ്രോവേർബ്സ്", "പ്രോവെർബ്‌സ്"]),
+    ("ecclesiastes", &["എക്ലീസിയാസ്റ്റീസ്", "എക്ലിസിയാസ്റ്റസ്", "എക്ലീസിയാസ്റ്റ്സ്"]),
+    ("jeremiah", &["ജെറിമിയ", "ജെറമയ"]),
+    ("lamentations", &["ലമെന്റേഷൻസ്", "ലാമന്റേഷൻസ്"]),
+    ("job", &["ജോബ്"]),
+    ("nahum", &["നഹും", "നാഹും", "നേഹും"]),
+    ("amos", &["എയ്മോസ്", "ഏമോസ്"]),
+    ("ezekiel", &["ഇസക്കിയേൽ", "എസക്കിയൽ", "ഇസക്കിയൽ"]),
+    ("hosea", &["ഹോസെയ"]),
+    ("joel", &["ജോയേൽ"]),
+    ("obadiah", &["ഒബാദിയ", "ഒബഡയ", "ഒബാഡിയ"]),
+    ("jonah", &["ജോനാഹ്"]),
+    ("micah", &["മൈക്കാഹ്"]),
+    ("zephaniah", &["സെഫാനിയ", "സെഫനയ"]),
+    ("haggai", &["ഹാഗായ്"]),
+    ("zechariah", &["സെഖറിയ", "സക്കറയ"]),
+    ("malachi", &["മലക്കായ്"]),
+    ("acts", &["ആക്റ്റ്സ്", "ആക്ട്‌സ്"]),
+    ("galatians", &["ഗലാഷ്യൻസ്", "ഗലേഷൻസ്", "ഗലാത്തിയൻസ്"]),
+    ("ephesians", &["എഫിഷ്യൻസ്", "എഫേഷൻസ്", "എഫീഷൻസ്"]),
+    ("philippians", &["ഫിലിപ്യൻസ്", "ഫിലിപ്പ്യൻസ്"]),
+    ("colossians", &["കൊളോഷ്യൻസ്", "കൊലോഷ്യൻസ്", "കൊളോഷൻസ്"]),
+    ("thessalonians", &["തെസ്സലോണിയൻസ്", "തെസലോനിക്കൻസ്"]),
+    ("timothy", &["റ്റിമോത്തി", "ടിമത്തി", "തിമത്തി"]),
+    ("titus", &["റ്റൈറ്റസ്", "ടൈറ്റസ്സ്"]),
+    ("philemon", &["ഫിലമോൻ", "ഫൈലീമൻ", "ഫിലീമോൻ"]),
+    ("revelation", &["റെവലേഷന്"]),
+];
+
 /// English number and reference words in Malayalam letters.
 const ENGLISH_WORDS: &[(&str, &[&str])] = &[
     ("one", &["വൺ", "വൻ"]), ("two", &["ടു", "ടൂ"]), ("three", &["ത്രീ", "ത്രി"]), ("four", &["ഫോർ", "ഫൊർ", "ഫോറ്"]),
@@ -263,7 +306,7 @@ const ENGLISH_WORDS: &[(&str, &[&str])] = &[
     ("first", &["ഫസ്റ്റ്"]), ("second", &["സെക്കൻഡ്", "സെക്കന്റ്"]), ("third", &["തേർഡ്", "തേഡ്"]),
     ("verse", &["വേഴ്സ്", "വെർസ്", "വേർസ്", "വേഴ്‌സ്", "വാസ്", "വെഴ്സ്", "വേഴ്സ", "വേർസ"]), ("verses", &["വേഴ്സസ്", "വെർസസ്", "വേർസസ്"]),
     ("to", &["ടു"]), ("and", &["ആൻഡ്", "ആന്റ്"]), ("of", &["ഓഫ്"]), ("the", &["ദ"]),
-    ("song", &["സോങ്", "സോംഗ്"]), ("solomon", &["സോളമൻ", "സോളമന്റെ"]),
+    ("song", &["സോങ്", "സോംഗ്"]), ("songs", &["സോങ്സ്", "സോംഗ്സ്", "സോങ്ങ്സ്"]), ("solomon", &["സോളമൻ", "സോളമന്റെ"]),
 ];
 
 fn english_word(word: &str) -> Option<&'static str> {
@@ -280,6 +323,178 @@ fn english_word(word: &str) -> Option<&'static str> {
     });
     // The engines also write "nt" as "ൻറ്റ" ("ട്വൻറ്റി", "നയൻറ്റീൻ").
     m.get(word).or_else(|| m.get(&word.replace("ന്റ്റ", "ന്റ"))).copied()
+}
+
+/// An English number in one word ("ട്വന്റിസെവൻ", 27) or with a Malayalam
+/// ending ("ഫൈവിൽ", in five; "ത്രീയുടെ", of three).
+fn english_number(w: &str) -> Option<Vec<(String, Tok)>> {
+    const TENS: &[&str] = &["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+    const ONES: &[&str] = &["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    const CASES: &[&str] =
+        &["ില്", "ിലെ", "ിന്റെ", "ന്റെ", "യില്", "യിലെ", "യുടെ", "വില്", "വിലെ", "വിന്റെ", "്ലെ", "ലെ"];
+    let word = |en: &str, w: &str| (w.to_string(), Tok::Word(en.to_string()));
+    let number = |w: &str| {
+        english_word(w).filter(|en| crate::numbers::parse(&[(*en).to_string()], 0).is_some_and(|n| !n.ordinal))
+    };
+    let joined = |w: &str| {
+        w.char_indices().skip(3).find_map(|(at, _)| {
+            let tens = english_word(&w[..at]).filter(|en| TENS.contains(en))?;
+            let ones = english_word(&w[at..]).filter(|en| ONES.contains(en))?;
+            Some(vec![word(tens, &w[..at]), word(ones, &w[at..])])
+        })
+    };
+    joined(w).or_else(|| {
+        CASES.iter().filter_map(|c| w.strip_suffix(c)).find_map(|head| {
+            // "വൻ" (one) is also "big".
+            if head.chars().count() < 3 && head != "ടു" {
+                return None;
+            }
+            [head.to_string(), format!("{head}{VIRAMA}")]
+                .iter()
+                .find_map(|h| number(h).map(|en| vec![word(en, h)]).or_else(|| joined(h)))
+        })
+    })
+    .or_else(|| {
+        // "ഫിഫ്റ്റീൻത്ത്" (fifteenth)
+        let head = w.strip_suffix("ത്ത്").or_else(|| w.strip_suffix("ത്"))?;
+        [head.to_string(), format!("{head}{VIRAMA}")].iter().find_map(|h| {
+            let th = match number(h)? {
+                "five" => "fifth".to_string(),
+                "eight" => "eighth".to_string(),
+                "nine" => "ninth".to_string(),
+                "twelve" => "twelfth".to_string(),
+                en => en.strip_suffix('y').map_or_else(|| format!("{en}th"), |ten| format!("{ten}ieth")),
+            };
+            crate::numbers::parse(&[th.clone()], 0).filter(|n| n.ordinal).map(|_| vec![word(&th, w)])
+        })
+    })
+}
+
+/// The words of `text` and what each is.
+fn read_words(text: &str) -> (Vec<String>, Vec<Tok>) {
+    let (mut words, mut toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    // "അഞ്ചാം തിരുവചനം" is verse 5 only after a chapter: "രണ്ട് തിരുവചനം" is
+    // two passages of scripture.
+    for i in 0..toks.len() {
+        let after_chapter = i >= 2
+            && matches!(&toks[i - 1], Tok::Num(n) if n.ordinal)
+            && matches!(toks[i - 2], Tok::Num(_) | Tok::Marker("chapter"));
+        if words[i].starts_with("തിരുവചന") && !after_chapter {
+            toks[i] = Tok::Other;
+        }
+    }
+    english_numbers(&mut words, &mut toks);
+    (words, toks)
+}
+
+/// English numbers right after a book name that only one reading fits:
+/// "സാംസ് വൺ തേർട്ടി സെവൻ" is Psalm 137 (Psalm 1 has six verses), "വൺ നോട്ട്
+/// ത്രീ" 103, and "എക്സോഡസ് ട്വന്റി ടു ഫോർ" is Exodus 22:4, not "20 to 4".
+fn numbers_after_book(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
+    const ZERO: &[&str] = &["ഓ", "ഒ", "നോട്ട്", "സീറോ", "സിറോ"];
+    const TENS: &[&str] = &["twenty", "thirty", "forty", "fifty", "sixty"];
+    let word = |t: Option<&Tok>, w: &str| matches!(t, Some(Tok::Word(x)) if x == w);
+    let run = |toks: &[Tok], at: usize| -> Vec<String> {
+        toks.iter()
+            .skip(at)
+            .take(3)
+            .map_while(|t| match t {
+                Tok::Word(w) if !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()) => Some(w.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // "one nineteen", "one oh five": its value and length.
+    let over_100 = |words: &[String], toks: &[Tok], at: usize| {
+        if !word(toks.get(at), "one") {
+            return None;
+        }
+        let zero = words.get(at + 1).is_some_and(|w| ZERO.iter().any(|z| norm(z) == *w));
+        let n = crate::numbers::parse(&run(toks, at + 1 + usize::from(zero)), 0).filter(|n| !n.ordinal)?;
+        (if zero { n.value < 10 } else { (10..=76).contains(&n.value) })
+            .then_some((100 + n.value, 1 + usize::from(zero) + n.len))
+    };
+    let set = |words: &mut Vec<String>, toks: &mut Vec<Tok>, at: usize, value: u32, len: usize| {
+        toks[at] = Tok::Num(MlNum { value, ordinal: false, and: false, of: false, english: true });
+        toks.drain(at + 1..at + len);
+        words.drain(at + 1..at + len);
+    };
+    let mut i = 0;
+    while i < toks.len() {
+        if !is_book_name(&toks[i]) {
+            i += 1;
+            continue;
+        }
+        let psalms = word(toks.get(i), "psalms");
+        i += 1;
+        let mut at = i;
+        while matches!(toks.get(at), Some(Tok::Marker("chapter"))) {
+            at += 1;
+        }
+        if psalms {
+            let Some((chapter, len)) = over_100(words, toks, at).filter(|(c, _)| *c <= 150) else { continue };
+            set(words, toks, at, chapter, len);
+            at += 1;
+            while matches!(toks.get(at), Some(Tok::Marker(_))) {
+                at += 1;
+            }
+            // Only Psalm 119 has more than a hundred verses.
+            if let Some((verse, len)) = over_100(words, toks, at).filter(|_| chapter == 119) {
+                set(words, toks, at, verse, len);
+            }
+        } else if matches!(toks.get(at), Some(Tok::Word(w)) if TENS.contains(&w.as_str())) && word(toks.get(at + 1), "two") {
+            let verse = matches!(toks.get(at + 2), Some(Tok::Num(_))) || crate::numbers::parse(&run(toks, at + 2), 0).is_some();
+            if let Some(n) = crate::numbers::parse(&run(toks, at), 0).filter(|_| verse) {
+                set(words, toks, at, n.value, n.len);
+            }
+        }
+    }
+}
+
+/// English numbers beside a chapter or verse word are numbers like any
+/// other: "ചാപ്റ്റർ ത്രീ വേഴ്സ് സിക്സ്റ്റീൻ". Elsewhere they stay words.
+fn english_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
+    numbers_after_book(words, toks);
+    let marker = |t: Option<&Tok>| matches!(t, Some(Tok::Marker(_)));
+    // The number that begins at a place: its value, length and kind.
+    let number = |toks: &[Tok], at: usize| {
+        let run: Vec<String> = toks[at..]
+            .iter()
+            .take(5)
+            .map_while(|t| match t {
+                Tok::Word(w) if !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()) => Some(w.clone()),
+                _ => None,
+            })
+            .collect();
+        crate::numbers::parse(&run, 0)
+    };
+    for i in 1..toks.len() {
+        // "വേർസ്"; "വാസ്" is "verse" after a chapter and "was" elsewhere.
+        if toks[i] == Tok::Word("verse".into())
+            && number(toks, i + 1).is_some()
+            && (words[i] != "വാസ്" || toks[i.saturating_sub(4)..i].contains(&Tok::Marker("chapter")))
+        {
+            toks[i] = Tok::Marker("verse");
+        }
+    }
+    let mut i = 0;
+    while i < toks.len() {
+        let after_number = i > 0 && matches!(&toks[i - 1], Tok::Num(_));
+        let Some(n) = number(toks, i) else {
+            i += 1;
+            continue;
+        };
+        let next = i + n.len;
+        // "ഫോർ ടു സെവൻ" (4 to 7).
+        let to = toks[i] == Tok::Word("two".into()) && after_number && number(toks, next).is_some();
+        let after_english = i > 0 && matches!(&toks[i - 1], Tok::Num(p) if p.english);
+        if !to && (marker(i.checked_sub(1).and_then(|p| toks.get(p))) || marker(toks.get(next)) || after_english) {
+            toks[i] = Tok::Num(MlNum { value: n.value, ordinal: n.ordinal, and: false, of: false, english: true });
+            toks.drain(i + 1..next);
+            words.drain(i + 1..next);
+        }
+        i += 1;
+    }
 }
 
 /// Case endings and particles that can follow a name or number stem
@@ -473,7 +688,7 @@ fn join_spelled(words: Vec<String>) -> Vec<String> {
 
 fn match_book(word: &str) -> Option<&'static str> {
     // Short English names match only as written: "സാം" (Psalm).
-    for (en, forms) in ENGLISH_BOOKS.iter().chain(HEARD_AS) {
+    for (en, forms) in ENGLISH_BOOKS.iter().chain(ENGLISH_SPELLINGS).chain(HEARD_AS) {
         if forms.iter().any(|f| norm(f) == word) {
             return Some(en);
         }
@@ -601,6 +816,8 @@ struct MlNum {
     and: bool,
     /// Ends in "-ിന്റെ" ("of"): "അഞ്ചിന്റെ ഒന്ന്" is 5:1.
     of: bool,
+    /// Said in English, so complete: "ട്വന്റി അഞ്ചാം" is 20 and 5, not 25.
+    english: bool,
 }
 
 fn match_number(word: &str) -> Option<MlNum> {
@@ -613,14 +830,14 @@ fn match_number(word: &str) -> Option<MlNum> {
         }
         let value = digits.parse().ok()?;
         let ordinal = rest.starts_with('\u{0D3E}') || rest.starts_with('ആ');
-        return Some(MlNum { value, ordinal, and: rest.ends_with("ും"), of: rest.ends_with("ന്റെ") });
+        return Some(MlNum { value, ordinal, and: rest.ends_with("ും"), of: rest.ends_with("ന്റെ"), english: false });
     }
     let stems = number_stems();
     for (endings, ordinal) in [(ORDINAL_ENDINGS, true), (CARDINAL_ENDINGS, false)] {
         for e in endings {
             if let Some(s) = word.strip_suffix(e) {
                 if let Some(&value) = stems.get(s) {
-                    return Some(MlNum { value, ordinal, and: *e == "ും", of: e.ends_with("ന്റെ") });
+                    return Some(MlNum { value, ordinal, and: *e == "ും", of: e.ends_with("ന്റെ"), english: false });
                 }
             }
         }
@@ -645,8 +862,8 @@ enum Tok {
 
 fn match_word(word: &str) -> Option<Tok> {
     const CHAPTER: &[&str] =
-        &["അദ്ധ്യായ", "അധ്യായ", "അദ്ധ്യയ", "അദ്യായ", "അത്യായ", "അദ്ദ്യായ", "അധ്യയ", "ചാപ്റ്റര"];
-    const VERSE: &[&str] = &["വാക്യ", "വചന", "വേഴ്സ"];
+        &["അദ്ധ്യായ", "അധ്യായ", "അദ്ധ്യയ", "അദ്യായ", "അത്യായ", "അദ്ദ്യായ", "അധ്യയ", "ചാപ്റ്റര", "ചാപ്ടര", "ചാപ്റ്റെര", "ചാപ്റ്ററ", "ചാപ്പ്റ്റര", "ചാപ്റ്റ", "ചാപ്ട"];
+    const VERSE: &[&str] = &["വാക്യ", "വചന", "വേഴ്സ", "വെഴ്സ", "തിരുവചന"];
     let stem_end = |stems: &[&str]| {
         stems.iter().any(|s| word.strip_prefix(s).is_some_and(|r| ENDINGS.contains(&r)))
     };
@@ -696,6 +913,9 @@ fn classify_word(word: &str) -> Vec<(String, Tok)> {
     if let Some(en) = english_word(&w) {
         return vec![(w, Tok::Word(en.to_string()))];
     }
+    if let Some(parts) = english_number(&w) {
+        return parts;
+    }
     // "കൊരിന്തർക്കെഴുതിയ" = കൊരിന്തർക്ക് എഴുതിയ (written to).
     if let Some(head) = w.strip_suffix("െഴുതിയ").filter(|h| h.chars().count() >= 4) {
         let mut parts = classify(&format!("{head}{VIRAMA}"));
@@ -735,7 +955,7 @@ fn split_numbers(w: &str) -> Option<Vec<(String, Tok)>> {
         if a % 10 == 0 && a >= 10 {
             continue;
         }
-        let first = MlNum { value: a, ordinal: false, and: false, of: false };
+        let first = MlNum { value: a, ordinal: false, and: false, of: false, english: false };
         return Some(vec![(head, Tok::Num(first)), (rest, Tok::Num(b))]);
     }
     None
@@ -1207,6 +1427,10 @@ fn sound_book(word: &str, title: Option<Title>, numbered: bool) -> Option<&'stat
             return None;
         }
         let allows = |en: &str| (!numbered || is_family(en)) && title.is_none_or(|t| t.allows(en));
+        // "Nahum" in English sounds more like Nehemiah in Malayalam.
+        if w == norm("നേഹം") {
+            return allows("nahum").then_some("nahum");
+        }
         let ((unlike, size, en), second) = sound_ranking(word, allows)?;
         let limit = match (title, size) {
             (Some(_), _) => 30,
@@ -1564,6 +1788,145 @@ fn drop_words_before_verse(words: &[String], toks: &mut [Tok]) {
     }
 }
 
+/// The verse that "the last verse of chapter 3" is given here: the last of
+/// the longest chapter, Psalm 119. The caller, who knows how long each chapter
+/// is, puts the right one in its place (see [`names_last_verse`]).
+pub const LAST_VERSE: u32 = 176;
+
+const LAST: &[&str] = &["അവസാനത്തെ", "അവസാന", "ഒടുവിലത്തെ", "ലാസ്റ്റ്"];
+
+/// Whether `text` asks for the last verse of a chapter.
+pub fn names_last_verse(text: &str) -> bool {
+    let words = split(text);
+    words.windows(2).any(|w| LAST.contains(&norm(&w[0]).as_str()) && match_word(&norm(&w[1])) == Some(Tok::Marker("verse")))
+}
+
+/// How words said between a book's name and its chapter begin: "open", "take",
+/// "read", "look", "come", "go", "let us", "please".
+const ASKED: &[&str] = &[
+    "തുറ", "എടുക്ക", "എടുത്ത", "വായി", "നോക്ക", "നോക്കി", "വന്നാ", "വരാ", "വരുമ്പ", "വരുക", "പോകാ", "പോയാ", "ശ്രദ്ധി", "മറി", "നമുക്ക", "ദയവാ",
+];
+/// "Sorry", "no", "wrong", between a mistaken chapter and the right one.
+const MISTAKEN: &[&str] = &["സോറി", "അല്ല", "തെറ്റി", "തെറ്റിപ്പോയി", "ക്ഷമിക്കണം", "അയ്യോ", "നോ"];
+
+/// Puts a reference said in another way or order into the plain one: name,
+/// chapter, verse.
+fn plain_order(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
+    const NUMBER: &[&str] = &["നമ്പര്", "നമ്പര", "നംബര്", "നമ്പറ്"];
+    let is_number = |t: Option<&Tok>| match t {
+        Some(Tok::Num(_)) => true,
+        Some(Tok::Word(w)) => crate::numbers::parse(&[w.clone()], 0).is_some(),
+        _ => false,
+    };
+    // "അധ്യായം 18 വാക്യം 3" in digits.
+    for i in 0..toks.len() {
+        let beside = |k: Option<usize>| matches!(k.and_then(|k| toks.get(k)), Some(Tok::Marker(_)));
+        if matches!(&toks[i], Tok::Word(_)) && (beside(i.checked_sub(1)) || beside(Some(i + 1))) {
+            if let Ok(value) = words[i].parse::<u32>() {
+                toks[i] = Tok::Num(MlNum { value, ordinal: false, and: false, of: false, english: false });
+            }
+        }
+    }
+    let mut i = 1;
+    while i + 1 < toks.len() {
+        // "വാക്യം നമ്പർ ഏഴ്" (verse number 7).
+        let number_word = NUMBER.contains(&words[i].as_str())
+            && matches!(toks[i - 1], Tok::Marker(_))
+            && is_number(toks.get(i + 1));
+        // "ഉല്പത്തി, അതിന്റെ ഒന്നാം അധ്യായം" (Genesis, its first chapter).
+        let its = words[i] == ITS
+            && (is_book_name(&toks[i - 1]) || is_title(&words[i - 1]))
+            && matches!(toks.get(i + 1), Some(Tok::Num(_)));
+        if number_word || its {
+            toks.remove(i);
+            words.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    // "പുറപ്പാട് തുറക്കാം, പത്താം അധ്യായം" (let us open Exodus, chapter 10).
+    let mut i = 0;
+    while i + 3 < toks.len() {
+        if is_book_name(&toks[i]) || (is_title(&words[i]) && i > 0) {
+            let asks = (i + 1..toks.len())
+                .take(3)
+                .take_while(|&k| toks[k] == Tok::Other && ASKED.iter().any(|a| words[k].starts_with(a)))
+                .count();
+            let at = i + 1 + asks;
+            let at = at + usize::from(asks > 0 && words.get(at).is_some_and(|w| w == ITS));
+            if asks > 0
+                && matches!(toks.get(at), Some(Tok::Num(_)))
+                && toks.get(at + 1) == Some(&Tok::Marker("chapter"))
+            {
+                toks.drain(i + 1..at);
+                words.drain(i + 1..at);
+            }
+        }
+        i += 1;
+    }
+    // "നാലാം അധ്യായം, സോറി, മൂന്നാം അധ്യായം" (chapter 4, sorry, chapter 3).
+    let mut i = 0;
+    while i + 4 < toks.len() {
+        let chapter = |k: usize| matches!(toks.get(k), Some(Tok::Num(_))) && toks.get(k + 1) == Some(&Tok::Marker("chapter"));
+        let sorry = (i + 2..toks.len())
+            .take(3)
+            .take_while(|&k| toks[k] == Tok::Other && MISTAKEN.contains(&words[k].as_str()))
+            .count();
+        if chapter(i) && sorry > 0 && chapter(i + 2 + sorry) {
+            toks.drain(i..i + 2 + sorry);
+            words.drain(i..i + 2 + sorry);
+        } else {
+            i += 1;
+        }
+    }
+    // "ചാപ്റ്റർ ത്രീ ഓഫ് ജോൺ വേഴ്സ് സിക്സ്റ്റീൻ"
+    for i in 0..toks.len() {
+        if !matches!(toks.get(i..i + 3), Some([Tok::Marker("chapter"), Tok::Num(_), Tok::Word(of)]) if of == "of") {
+            continue;
+        }
+        let which = |t: &Tok| {
+            matches!(t, Tok::Num(n) if (1..=3).contains(&n.value))
+                || matches!(t, Tok::Word(w) if matches!(w.as_str(), "one" | "two" | "three" | "first" | "second" | "third"))
+        };
+        let name = i + 3 + usize::from(toks.get(i + 3).is_some_and(which));
+        // "Song of Solomon" is three words.
+        let end = name + if toks.get(name) == Some(&Tok::Word("song".into())) { 3 } else { 1 };
+        if toks.get(name).is_some_and(|t| *t == Tok::Other || matches!(t, Tok::Word(w) if !w.is_empty()))
+            && matches!(toks.get(end), Some(Tok::Marker(_) | Tok::Num(_)))
+        {
+            toks.remove(i + 2);
+            words.remove(i + 2);
+            toks[i..end - 1].rotate_left(2);
+            words[i..end - 1].rotate_left(2);
+        }
+    }
+    // "മൂന്നാം അധ്യായം യോഹന്നാൻ പതിനാറാം വാക്യം" (chapter 3 of John, verse 16).
+    let mut i = 1;
+    while i + 2 < toks.len() {
+        let chapter = toks[i] == Tok::Marker("chapter") && matches!(&toks[i - 1], Tok::Num(n) if n.ordinal);
+        let named = toks[..i - 1]
+            .iter()
+            .rev()
+            .find(|t| !matches!(t, Tok::Word(w) if matches!(w.as_str(), "" | "gospel" | "letter" | "book" | "of")))
+            .is_some_and(|t| is_book_name(t) || matches!(t, Tok::Num(_)));
+        let name = i + 1 + usize::from(starts_numbered_name(toks, i + 1) && toks[i + 2] != Tok::Word("psalms".into()));
+        if chapter && !named && toks.get(name).is_some_and(is_book_name) {
+            let mut end = name + 1;
+            while end < toks.len() && (is_title(&words[end]) || toks[end] == Tok::Word(String::new())) {
+                end += 1;
+            }
+            let verse = |k: usize| matches!(toks.get(k), Some(Tok::Marker(m)) if m.starts_with("verse"));
+            let numbered = !matches!(&toks[name], Tok::Word(w) if is_family(w) && w != "john") || name > i + 1;
+            if numbered && ((is_number(toks.get(end)) && verse(end + 1)) || (verse(end) && is_number(toks.get(end + 1)))) {
+                toks[i - 1..end].rotate_left(2);
+                words[i - 1..end].rotate_left(2);
+                i = end;
+            }
+        }
+        i += 1;
+    }
+}
+
 /// "Its": "മൂന്നാം അദ്ധ്യായം, അതിന്റെ പതിനാറ്" (chapter 3, its 16).
 const ITS: &str = "അതിന്റെ";
 
@@ -1571,7 +1934,7 @@ const ITS: &str = "അതിന്റെ";
 /// 2026-12-28 and 2026-12-29).
 fn plain_verse_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
     const MIDDLE: &[&str] = &["മധ്യ", "മധ്യം", "മദ്ധ്യം"];
-    const LAST: &[&str] = &["അവസാനത്തെ", "അവസാന", "ഒടുവിലത്തെ"];
+    const FIRST: &[&str] = &["ആദ്യത്തെ", "ആദ്യ"];
     let is_verse = |t: Option<&Tok>| matches!(t, Some(Tok::Marker(m)) if m.starts_with("verse"));
     let blank = || Tok::Word(String::new());
     let mut i = 1;
@@ -1616,6 +1979,34 @@ fn plain_verse_numbers(words: &mut Vec<String>, toks: &mut Vec<Tok>) {
             && !matches!(toks.get(i + 1), Some(Tok::Num(_)))
         {
             toks[i] = Tok::Other;
+        }
+        // "മൂന്നാം അധ്യായം, അതിന്റെ ആദ്യത്തെ വാക്യം" (its first verse, its last
+        // verse), "ആദ്യത്തെ മൂന്ന് വാക്യങ്ങൾ" (its first three).
+        let (first, last) = (FIRST.contains(&words[i].as_str()), LAST.contains(&words[i].as_str()));
+        if (first || last) && toks[i] == Tok::Other {
+            let before = i - usize::from(words[i - 1] == ITS);
+            // Also "ചാപ്റ്റർ എയ്റ്റ് ലാസ്റ്റ് വേഴ്സ്".
+            let of_chapter = before > 0
+                && (toks[before - 1] == Tok::Marker("chapter")
+                    || toks[before - 1] == Tok::Word("psalms".into())
+                    || (before > 1
+                        && toks[before - 2] == Tok::Marker("chapter")
+                        && matches!(&toks[before - 1], Tok::Num(n) if n.english)));
+            let number = |value, ordinal| Tok::Num(MlNum { value, ordinal, and: false, of: false, english: false });
+            if of_chapter && toks.get(i + 1) == Some(&Tok::Marker("verse")) {
+                toks[i] = number(if first { 1 } else { LAST_VERSE }, true);
+                toks[before..i].fill(blank());
+            } else if of_chapter
+                && first
+                && matches!(toks.get(i + 1), Some(Tok::Num(n)) if n.value > 1 && !n.ordinal)
+                && is_verse(toks.get(i + 2))
+            {
+                toks[before..i].fill(blank());
+                toks[i] = Tok::Word("to".into());
+                words.insert(i, "ഒന്ന്".into());
+                toks.insert(i, number(1, false));
+                i += 1;
+            }
         }
         // "അവസാനത്തെ നാല് വാക്യം" (the last four verses) is a count.
         let count = matches!(&toks[i], Tok::Num(n) if !n.ordinal && !n.and && !n.of) && is_verse(toks.get(i + 1));
@@ -1700,8 +2091,7 @@ fn drop_polite_one(words: &[String], toks: &mut [Tok]) {
 /// must not attach to an older reference.
 pub fn rewrite(text: &str) -> (String, bool) {
     let mut lost_reference = false;
-    let (mut words, mut toks): (Vec<String>, Vec<Tok>) =
-        split(text).iter().flat_map(|w| classify(w)).unzip();
+    let (mut words, mut toks) = read_words(text);
 
     join_split_numbers(&mut words, &mut toks);
     // "3 : 16" in digits is two numbers, so that a misheard name before it counts.
@@ -1710,7 +2100,7 @@ pub fn rewrite(text: &str) -> (String, bool) {
         if let (Tok::Word(colon), Some(chapter), Some(verse)) = (&toks[i], digits(i - 1), digits(i + 1)) {
             let name = toks[..i - 1].iter().rev().find(|t| !matches!(t, Tok::Word(w) if matches!(w.as_str(), "" | "gospel" | "letter" | "book")));
             if colon == ":" && name == Some(&Tok::Other) {
-                let num = |value| Tok::Num(MlNum { value, ordinal: false, and: false, of: false });
+                let num = |value| Tok::Num(MlNum { value, ordinal: false, and: false, of: false, english: false });
                 toks[i - 1] = num(chapter);
                 toks[i + 1] = num(verse);
                 toks.remove(i);
@@ -1719,6 +2109,7 @@ pub fn rewrite(text: &str) -> (String, bool) {
             }
         }
     }
+    plain_order(&mut words, &mut toks);
     plain_verse_numbers(&mut words, &mut toks);
     drop_chapter_said_twice(&mut toks);
     drop_words_before_verse(&words, &mut toks);
@@ -1859,7 +2250,9 @@ pub fn rewrite(text: &str) -> (String, bool) {
         }
         // "<name> അദ്ധ്യായം മൂന്ന് വാക്യം പതിനാറ്", the chapter word first.
         let chapter_first = matches!(toks.get(j..j + 4), Some([Tok::Marker("chapter"), Tok::Num(n), Tok::Marker("verse"), Tok::Num(_)]) if !n.ordinal)
-            || matches!(toks.get(j..j + 3), Some([Tok::Marker("chapter"), Tok::Num(n), Tok::Num(_)]) if n.of);
+            || matches!(toks.get(j..j + 3), Some([Tok::Marker("chapter"), Tok::Num(n), Tok::Num(_)]) if n.of)
+            // "<name> ചാപ്റ്റർ ത്രീ", "… പതിനാറാം വാക്യം": in English it always is.
+            || matches!(toks.get(j..j + 2), Some([Tok::Marker("chapter"), Tok::Num(n)]) if n.english && !n.ordinal);
         j + usize::from(chapter_first)
     };
     for i in 0..toks.len() {
@@ -1986,7 +2379,7 @@ pub fn rewrite(text: &str) -> (String, bool) {
     // (1 or 2 Chronicles? we cannot tell): the reference is lost.
     for i in 0..toks.len() {
         let bare_chapter = toks[i] == Tok::Marker("chapter")
-            && !words[i].starts_with("ചാപ്റ്റ")
+            && !words[i].starts_with("ചാപ്")
             && !(i > 0 && matches!(toks[i - 1], Tok::Num(_)))
             && !chapter_word_first(&toks, i);
         // Its number may come after it: "നമുക്ക് കൊരിന്ത്യർക്ക് എഴുതിയ
@@ -2223,8 +2616,9 @@ pub fn rewrite(text: &str) -> (String, bool) {
             let english = |t: Option<&Tok>| matches!(t, Some(Tok::Word(w)) if crate::numbers::parse(&[w.clone()], 0).is_some());
             // "മൂന്നാം അധ്യായം വാക്യം പതിനാറ്" (third chapter, verse 16): the
             // number before is the chapter's.
+            // The same after "ഇരുപത്തിമൂന്നാം സങ്കീർത്തനം" (the 23rd psalm).
             let after_chapter = k >= 2
-                && out[k - 2] == Tok::Marker("chapter")
+                && (out[k - 2] == Tok::Marker("chapter") || out[k - 2] == Tok::Word("psalms".into()))
                 && matches!(out[k - 1], Tok::Num(_))
                 && (matches!(out.get(k + 1), Some(Tok::Num(_))) || english(out.get(k + 1)));
             let forward = m.starts_with("verse")
@@ -2368,6 +2762,9 @@ fn compound_prefix(word: &str, tok: &Tok) -> Option<(u32, u32)> {
         return None;
     }
     if let Tok::Num(n) = tok {
+        if n.english {
+            return None;
+        }
         if !n.ordinal && !n.and && n.value % 10 == 0 && (20..=90).contains(&n.value) {
             return Some((n.value, 10));
         }
@@ -2528,7 +2925,7 @@ mod tests {
             // English said inside Malayalam speech, written in Malayalam letters.
             ("ജോൺ ത്രീ സിക്സ്റ്റീൻ", "john three sixteen"),
             ("നമുക്ക് റോമൻസ് ചാപ്റ്റർ എയ്റ്റ് വേഴ്സ് ട്വന്റി എയ്റ്റ് വായിക്കാം",
-             "x romans chapter eight verse twenty eight x"),
+             "x romans chapter 8 verse 28 x"),
             ("ഫസ്റ്റ് കൊരിന്ത്യൻസ് തേർട്ടീൻ", "first corinthians thirteen"),
             ("സാം ട്വന്റി ത്രീ", "psalms twenty three"),
             // What IndicConformer actually wrote for the test sermon.
@@ -3061,7 +3458,7 @@ const MAY_BE_BOOK: u32 = 45;
 
 /// See [`LeadIn`]. `None` when no chapter is named.
 pub fn lead_in(text: &str) -> Option<LeadIn> {
-    let (words, toks): (Vec<String>, Vec<Tok>) = split(text).iter().flat_map(|w| classify(w)).unzip();
+    let (words, toks) = read_words(text);
     let at = (0..toks.len()).find(|&i| match &toks[i] {
         Tok::Num(n) => {
             toks.get(i + 1) == Some(&Tok::Marker("chapter")) || (n.of && matches!(toks.get(i + 1), Some(Tok::Num(_))))
@@ -3284,9 +3681,15 @@ pub fn is_complete(text: &str) -> bool {
     let grows = verse.value % 10 == 0 || (!verse.ordinal && matches!(verse.value, 4 | 7));
     // "അഞ്ചാം അധ്യായം ഒന്ന് വായിക്കാം": "ഒന്ന്" is also "please".
     let please = marked && verse.value == 1 && !verse.ordinal;
+    // "രണ്ട് കൊരിന്ത്യർ അഞ്ചാം അധ്യായം രണ്ട്" may go on with "കൊരിന്ത്യർ" (the
+    // name said again).
+    let next_name = numbered
+        && rest.len() == 1
+        && matches!(&toks[*book - 1], Tok::Num(n) if n.value == verse.value);
     let after = &rest[1..];
     !verse.and
         && !please
+        && !next_name
         && (closed || !grows)
         && after.len() <= 2
         && after.iter().all(|t| *t == Tok::Other || is_verse(Some(t)))

@@ -185,6 +185,8 @@ pub(crate) enum Job {
     /// Speech so far in an ongoing utterance. Skipped if a newer job is
     /// already waiting, so a slow CPU never falls behind.
     Partial(Vec<i16>),
+    /// The same, taken as the speaker pauses: often the whole utterance.
+    Pause(Vec<i16>),
     /// A finished utterance. Never skipped.
     Final(Vec<i16>),
 }
@@ -280,6 +282,9 @@ pub(crate) struct PartialTiming {
     /// Quietest 20 ms frame (RMS) that counts as speech. Whisper needs it
     /// high (it invents words from near-silence); the CTC engines don't.
     pub voice_rms: f32,
+    /// Also one look as soon as the speaker has been silent for this many
+    /// frames, without waiting for the end of the phrase.
+    pub at_pause: Option<usize>,
 }
 
 /// Whisper's timing: see `PARTIAL_MIN_SAMPLES` and `PARTIAL_EVERY_SAMPLES`.
@@ -287,6 +292,7 @@ pub(crate) const WHISPER_PARTIALS: PartialTiming = PartialTiming {
     partial_min: PARTIAL_MIN_SAMPLES,
     partial_every: PARTIAL_EVERY_SAMPLES,
     voice_rms: 0.01,
+    at_pause: None,
 };
 
 /// Speech detection and phrase cutting, shared by every local engine: reads
@@ -405,6 +411,12 @@ pub(crate) fn run_segmenter(
                         let _ = inference_tx
                             .blocking_send(Job::Final(std::mem::take(&mut audio_buffer)));
                         partial_mark = 0;
+                    } else if cfg.at_pause == Some(vad.silent_frames())
+                        && audio_buffer.len() >= MIN_BUFFER_SAMPLES
+                        && audio_buffer.len() > partial_mark + vad.silent_frames() * VAD_FRAME_SAMPLES
+                    {
+                        partial_mark = audio_buffer.len();
+                        let _ = inference_tx.try_send(Job::Pause(audio_buffer.clone()));
                     } else if audio_buffer.len() >= cfg.partial_min
                         && audio_buffer.len() >= partial_mark + cfg.partial_every
                     {
@@ -440,14 +452,14 @@ pub(crate) fn next_job(
         None => inference_rx.blocking_recv()?,
     };
     // A partial is stale once newer audio is queued: skip ahead.
-    while matches!(job, Job::Partial(_)) {
+    while matches!(job, Job::Partial(_) | Job::Pause(_)) {
         match inference_rx.try_recv() {
             Ok(next) => job = next,
             Err(_) => break,
         }
     }
     Some(match job {
-        Job::Partial(a) => (a, true),
+        Job::Partial(a) | Job::Pause(a) => (a, true),
         Job::Final(a) => {
             while let Ok(next) = inference_rx.try_recv() {
                 waiting.push_back(next);
@@ -679,6 +691,38 @@ mod chorus_tests {
         });
         assert!(done_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "still waiting for a crashed engine");
         drop(audio_tx); // The microphone was still on.
+    }
+
+    /// 2.5 s of voice, then a second of silence, sent as a microphone does.
+    fn jobs_for_one_phrase(at_pause: Option<usize>) -> Vec<Job> {
+        let (audio_tx, audio_rx) = crossbeam_channel::unbounded();
+        let (inference_tx, mut inference_rx) = tokio::sync::mpsc::channel(64);
+        let (event_tx, _events) = tokio::sync::mpsc::channel(64);
+        for ms in (0..3500).step_by(20) {
+            let loud = if ms < 2500 { 6000.0 } else { 0.0 };
+            let tone = |i: i32| ((ms * 16 + i) as f32 * 0.09).sin() * loud;
+            audio_tx.send((0..320).map(|i| tone(i) as i16).collect()).unwrap();
+        }
+        drop(audio_tx);
+        let cfg = super::PartialTiming { at_pause, ..super::WHISPER_PARTIALS };
+        super::run_segmenter(audio_rx, inference_tx, event_tx, std::sync::Arc::default(), cfg);
+        std::iter::from_fn(|| inference_rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_pause_is_looked_at_before_the_phrase_is_over() {
+        let jobs = jobs_for_one_phrase(Some(8));
+        let Some(at) = jobs.iter().position(|j| matches!(j, Job::Pause(_))) else {
+            panic!("no look at the pause");
+        };
+        let [Job::Pause(paused), Job::Final(whole)] = &jobs[at..] else {
+            panic!("the pause look comes last before the finished phrase");
+        };
+        // All the voice, 0.16 s after it ended; the rest is silence.
+        assert!(paused.len() >= 40_000, "{} samples", paused.len());
+        assert!(whole.starts_with(paused) && whole[paused.len()..].iter().all(|s| *s == 0));
+
+        assert!(!jobs_for_one_phrase(None).iter().any(|j| matches!(j, Job::Pause(_))));
     }
 
     #[test]

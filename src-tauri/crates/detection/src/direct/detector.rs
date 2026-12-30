@@ -1028,7 +1028,16 @@ impl DirectDetector {
                 })
         };
         let mut settled = Vec::new();
-        let found = self.chorus.detect(text);
+        let mut found = self.chorus.detect(text);
+        // "The last verse of chapter 3".
+        if chorus_refparse::malayalam::names_last_verse(text) {
+            for r in found.iter_mut().map(|d| &mut d.reference) {
+                if r.verse_start.is_some_and(|v| u32::from(v) == chorus_refparse::malayalam::LAST_VERSE) {
+                    r.verse_start = versification::last_verse(i32::from(r.book), i32::from(r.chapter))
+                        .and_then(|v| v.try_into().ok());
+                }
+            }
+        }
         let only_one = found.len() == 1;
         let impossible = |d: &chorus_refparse::Detection| {
             let r = d.reference;
@@ -3390,6 +3399,33 @@ mod tests {
             ]),
             ["46 2:3", "46 2:4"]
         );
+    }
+
+    /// The first and the last verse of a chapter, the speaker's own
+    /// corrections, and English mixed in.
+    #[test]
+    fn malayalam_everyday_ways_to_say_a_reference() {
+        for (said, shown) in [
+            ("യോഹന്നാൻ മൂന്നാം അധ്യായത്തിന്റെ അവസാന വാക്യം", "43 3:36"),
+            ("ഇരുപത്തിമൂന്നാം സങ്കീർത്തനം അവസാനത്തെ വാക്യം", "19 23:6"),
+            ("റോമർ എട്ടാം അധ്യായം ആദ്യത്തെ വാക്യം", "45 8:1"),
+            ("ഉല്പത്തി നാലാം അധ്യായം സോറി മൂന്നാം അധ്യായം അഞ്ചാം വാക്യം", "1 3:5"),
+            ("പുറപ്പാട് തുറക്കാം പത്താം അധ്യായം ഒന്നാം വാക്യം", "2 10:1"),
+            ("ജോൺ ചാപ്റ്റർ ത്രീ വേഴ്സ് സിക്സ്റ്റീൻ", "43 3:16"),
+            ("ചാപ്റ്റർ ട്വെന്റിസെവൻ ഓഫ് ജെനസിസ് വേഴ്സ് വൺ", "1 27:1"),
+            ("മത്തായി 5-ാം അധ്യായം 3-ാം വാക്യം", "40 5:3"),
+        ] {
+            assert_eq!(ml_session(&[said]), [shown], "{said}");
+        }
+    }
+
+    /// An English chapter after a name nobody can make out is not a chapter
+    /// of the book on screen (it was: Romans 3:5).
+    #[test]
+    fn malayalam_unknown_book_with_an_english_chapter() {
+        let romans = "റോമർ എട്ടാം അധ്യായം ഒന്നാം വാക്യം";
+        assert_eq!(ml_session(&[romans, "ബബബബ ചാപ്റ്റർ ത്രീ വേഴ്സ് ഫൈവ്"]), ["45 8:1"]);
+        assert_eq!(ml_session(&[romans, "ചാപ്റ്റർ ത്രീ വേഴ്സ് ഫൈവ്"]), ["45 8:1", "45 3:5"]);
     }
 
     /// Live test 2026-12-25: a date is no book, and a misheard Joshua is.

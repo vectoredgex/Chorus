@@ -383,6 +383,7 @@ const TIMING: PartialTiming = PartialTiming {
     partial_min: 16_000 * 3600,
     partial_every: 16_000 * 3600,
     voice_rms: 0.005,
+    at_pause: None,
 };
 
 /// The model stays loaded after Stop (about 2 GB of memory), so the next
